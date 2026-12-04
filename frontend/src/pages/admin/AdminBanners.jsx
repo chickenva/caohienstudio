@@ -76,6 +76,11 @@ const SortableRow = ({ children, ...props }) => {
     isDragging,
   } = sortable;
 
+  const contextValue = React.useMemo(
+    () => ({ setActivatorNodeRef, listeners }),
+    [setActivatorNodeRef, listeners]
+  );
+
   if (!id) {
     return <tr {...props}>{children}</tr>;
   }
@@ -89,11 +94,6 @@ const SortableRow = ({ children, ...props }) => {
     transition,
     ...(isDragging ? { position: "relative", zIndex: 9999, background: "#fafafa" } : {}),
   };
-
-  const contextValue = React.useMemo(
-    () => ({ setActivatorNodeRef, listeners }),
-    [setActivatorNodeRef, listeners]
-  );
 
   return (
     <DragIndexContext.Provider value={contextValue}>

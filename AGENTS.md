@@ -126,6 +126,17 @@ Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến 
 * **Đồng bộ mềm với trang Đặt lịch khách (`Booking.jsx`):** khách vẫn chọn ngày tự do (trừ ngày Studio nghỉ); ô lịch có nhãn "Đã có X ca"; cột phải tách 2 card riêng — "Lịch Studio" (3 ca + timeline + khung giờ đã có, ẩn danh khách) và "Thời tiết". Dữ liệu lấy từ `GET /api/bookings/public-schedule`.
 * Hợp đồng PDF chỉ in giờ tùy chỉnh khi bật `use_custom_time_on_contract`; giờ kéo dài do đi lại chỉ ảnh hưởng thời khóa biểu nội bộ.
 
+#### Tuần 9 — Chuẩn Hóa UX Quản Lý Tài Khoản, Tinh Gọn Thời Khóa Biểu & Hiển Thị Đơn Hàng
+* **Đồng bộ format trang Tài khoản khách hàng (`Profile.jsx`) & Admin (`AdminProfile.jsx`):**
+  * Tái cấu trúc theo bố cục chuẩn: Banner tóm tắt ngang (Avatar, tên, vai trò KHÁCH HÀNG / ADMIN, email, SĐT, nút Làm mới).
+  * 2 form độc lập nằm ngang cạnh nhau (`Col xs={24} lg={12}`): Cập nhật thông tin cá nhân và Đổi mật khẩu bảo mật (hỗ trợ xác thực OTP email qua Resend).
+* **Nâng cấp Widget Thời khóa biểu toàn màn hình (`TimetableWidget.jsx`):**
+  * Tích hợp hiệu ứng chuyển động mượt mà (smooth cubic-bezier transition) bung mở từ góc dưới phải ra toàn màn hình và thu gọn về nút nổi.
+  * Tự động ẩn widget khi chuyển tab/trang hoặc khi bấm phím `Escape` hoặc nút `-`.
+* **Tinh giản danh sách đơn & Tối ưu bảng hiển thị:**
+  * Loại bỏ các nút trùng lặp không cần thiết ("Tạo đơn đặt hộ", "Xem Thời khóa biểu" trên `AdminOrders.jsx`).
+  * Chuẩn hóa hiển thị danh sách gói chụp (gói chính & gói đi kèm) hiển thị theo từng dòng riêng biệt, rõ ràng trên cả bảng đơn admin và trang chi tiết đơn của khách hàng.
+
 ---
 
 ### 🚀 Giai đoạn 2: Hoàn thiện tính năng Studio & Mở rộng hệ thống
@@ -194,7 +205,7 @@ Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến 
 
 ---
 
-## 5. Quy Chuẩn Vòng Đời Đơn Hàng (Booking State Machine)
+## 5. Quy Chuẩn Vòng Đời Đơn Hàng (Booking State Machine — Chuẩn 4+1)
 
 ```
 [Khách gửi yêu cầu / Admin tạo hộ]
@@ -216,17 +227,19 @@ Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến 
        [Admin duyệt cọc: Tiền mặt / CK]
                  │
                  ▼
-             CONFIRMED (Đã xác nhận cọc & chốt lịch)
-                 │
+             CONFIRMED (Đã chốt lịch & giữ lịch chính thức)
+                 │   └─ Tiến độ tự động (Derived State theo start_time / end_time):
+                 │      UPCOMING (Sắp chụp) → SHOOTING (Đang diễn ra) → AWAITING_SETTLEMENT (Đã chụp · Chờ tất toán)
                  ├─► CANCELED (Hủy đơn)
                  ▼
-            IN_PROGRESS (Đang thực hiện chụp / hậu kỳ)
+     [Admin xác nhận Hoàn tất & Tất toán (Tiền mặt / CK)
+      → tự động tạo bản ghi Payment phần còn lại]
                  │
                  ▼
-             COMPLETED (Đã bàn giao sản phẩm & tất toán)
+             COMPLETED (Hoàn tất & đã tất toán 100%)
 ```
 
-`CONTRACT_SENT` được giữ trong schema và giao diện để đọc dữ liệu cũ; trạng thái này được tính chung với `WAITING_PAYMENT`.
+Các trạng thái cũ (`CONTRACT_SENT`, `IN_PROGRESS`, `PENDING`, `DEPOSITED`) chỉ giữ lại trong schema và helper chuẩn hóa (`frontend/src/utils/bookingStatus.js`) để đọc tương thích ngược dữ liệu cũ (`CONTRACT_SENT`/`PENDING` → `WAITING_PAYMENT`; `IN_PROGRESS`/`DEPOSITED` → `CONFIRMED`).
 
 ---
 

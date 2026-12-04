@@ -54,6 +54,7 @@ import dayjs from "dayjs";
 import isoWeek from "dayjs/plugin/isoWeek";
 import { useNavigate } from "react-router-dom";
 import { getLunarInfo } from "../../utils/lunarSolar";
+import { getStatusConfig, getBookingSchedulePhase } from "../../utils/bookingStatus";
 
 dayjs.extend(isoWeek);
 
@@ -106,14 +107,18 @@ const SESSION_CONFIG = {
   },
 };
 
-const STATUS_BADGE = {
-  REQUESTED: { color: "orange", text: "Yêu cầu mới", border: "#ffa940", bg: "#fff7e6" },
-  WAITING_PAYMENT: { color: "gold", text: "Chờ cọc", border: "#ffc53d", bg: "#feffe6" },
-  CONTRACT_SENT: { color: "gold", text: "Chờ cọc", border: "#ffc53d", bg: "#feffe6" },
-  CONFIRMED: { color: "green", text: "Đã chốt cọc", border: "#73d13d", bg: "#f6ffed" },
-  IN_PROGRESS: { color: "blue", text: "Đang chụp", border: "#40a9ff", bg: "#e6f7ff" },
-  COMPLETED: { color: "default", text: "Hoàn thành", border: "#d9d9d9", bg: "#fafafa" },
-  CANCELED: { color: "red", text: "Đã hủy", border: "#ff7875", bg: "#fff1f0" },
+const getTimetableStatusBadge = (item) => {
+  const phase = getBookingSchedulePhase(item);
+  if (phase?.key === "SHOOTING") {
+    return { color: "processing", text: "Đang diễn ra", border: "#40a9ff", bg: "#e6f7ff" };
+  }
+  const cfg = getStatusConfig(item?.status);
+  return {
+    color: cfg.color === "blue" ? "green" : cfg.color,
+    text: cfg.shortText || cfg.text,
+    border: cfg.border,
+    bg: cfg.bg,
+  };
 };
 
 const WEEKDAY_LABELS = [
@@ -281,20 +286,20 @@ function SessionPills({ statuses, onPick }) {
   );
 }
 
-// Thẻ đơn hàng trên thời khóa biểu
+// Thẻ đơn hàng trên thời khóa biểu (chỉ giữ thông tin cần thiết)
 function BookingCard({ item, highlightBookingId, onEdit, onDetail }) {
   const sessionCfg = SESSION_CONFIG[item.shooting_session] || SESSION_CONFIG.MORNING;
-  const statusCfg = STATUS_BADGE[item.status] || STATUS_BADGE.REQUESTED;
+  const statusCfg = getTimetableStatusBadge(item);
   const isOutdoor = item.shooting_type === "OUTDOOR";
   const isHighlighted = highlightBookingId && String(item._id) === String(highlightBookingId);
   const hasOverlaps = Array.isArray(item.overlapping_bookings) && item.overlapping_bookings.length > 0;
   const customerName = item.customer_full_name || item.customer_id?.full_name || "Khách hàng";
-  const customerPhone = item.customer_phone || item.customer_id?.phone || "";
-  const serviceName =
+  const serviceNames =
     item.original_service_ids?.length > 0
-      ? item.original_service_ids.map((s) => s.name).join(" + ")
-      : item.service_id?.name || "Gói chụp";
-  const durationLabel = formatDurationText(item.start_time_str, item.end_time_str);
+      ? item.original_service_ids.map((s) => s.name)
+      : [item.service_id?.name || "Gói chụp"];
+  const serviceLabel =
+    serviceNames.length > 1 ? `${serviceNames[0]} +${serviceNames.length - 1} gói` : serviceNames[0];
   const showTravelSuggestion =
     isOutdoor &&
     item.suggested_travel_buffer_minutes > 0 &&
@@ -307,59 +312,38 @@ function BookingCard({ item, highlightBookingId, onEdit, onDetail }) {
       id={`tt-booking-${item._id}`}
       style={{
         borderRadius: 8,
-        border: isHighlighted
-          ? "2px solid #BFA16A"
-          : hasOverlaps
-            ? "1.5px solid #ff4d4f"
-            : "1px solid #ece6dc",
+        border: isHighlighted ? "2px solid #BFA16A" : hasOverlaps ? "1.5px solid #ff4d4f" : "1px solid #ece6dc",
         borderLeft: `4px solid ${isOutdoor ? "#fa8c16" : "#BFA16A"}`,
         background: isHighlighted ? "#fffdf6" : "#ffffff",
-        padding: "8px 10px",
+        padding: "7px 10px",
         boxShadow: isHighlighted ? "0 0 0 3px rgba(191, 161, 106, 0.2)" : "0 1px 4px rgba(0,0,0,0.04)",
         display: "flex",
         flexDirection: "column",
-        gap: 4,
+        gap: 3,
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 4 }}>
-        <span
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 4,
-            fontWeight: 700,
-            fontSize: 12.5,
-            color: "#1F1F1F",
-            background: sessionCfg.bg,
-            border: `1px solid ${sessionCfg.border}`,
-            padding: "1px 7px",
-            borderRadius: 5,
-          }}
-        >
-          <ClockCircleOutlined style={{ color: sessionCfg.color }} />
+        <span style={{ fontWeight: 700, fontSize: 12.5, color: "#1F1F1F" }}>
+          <ClockCircleOutlined style={{ color: sessionCfg.color, marginRight: 4 }} />
           {item.start_time_str} – {item.end_time_str}
-          {durationLabel && (
-            <span style={{ fontSize: 10.5, fontWeight: 500, color: "#666" }}>({durationLabel})</span>
-          )}
         </span>
         <Tag color={statusCfg.color} style={{ margin: 0, fontSize: 10, lineHeight: "16px", padding: "0 5px" }}>
           {statusCfg.text}
         </Tag>
       </div>
 
-      <div style={{ fontSize: 12.5, fontWeight: 600, color: "#262626" }}>
-        <UserOutlined style={{ color: "#BFA16A", marginRight: 4 }} />
+      <div
+        style={{ fontSize: 12.5, fontWeight: 600, color: "#262626", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+        title={customerName}
+      >
         {customerName}
-        {customerPhone && (
-          <span style={{ fontWeight: 400, color: "#666", fontSize: 11.5 }}> · {customerPhone}</span>
-        )}
       </div>
 
       <div
-        style={{ fontSize: 11.5, color: "#555", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-        title={serviceName}
+        style={{ fontSize: 11.5, color: "#666", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+        title={serviceNames.join("\n")}
       >
-        📸 {serviceName}
+        {serviceLabel}
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
@@ -374,22 +358,21 @@ function BookingCard({ item, highlightBookingId, onEdit, onDetail }) {
         >
           {isOutdoor ? (
             <>
-              <CarOutlined /> Ngoại cảnh{item.travel_distance_km ? ` (${item.travel_distance_km}km)` : ""}
+              <CarOutlined /> Ngoại cảnh{item.travel_distance_km ? ` · ${item.travel_distance_km}km` : ""}
             </>
           ) : (
             <>
-              <HomeOutlined /> Tại Studio
+              <HomeOutlined /> Studio
             </>
           )}
         </Tag>
-        <span style={{ fontSize: 11, color: "#999" }}>#{String(item._id).slice(-6).toUpperCase()}</span>
         {!item.shooting_session && (
           <Tag color="volcano" style={{ margin: 0, fontSize: 10 }}>
             Chờ chốt buổi
           </Tag>
         )}
         {item.is_custom_schedule_time && (
-          <Tooltip title="Admin đã tùy chỉnh thời gian dự kiến trên Thời khóa biểu">
+          <Tooltip title={item.schedule_note || "Admin đã chỉnh giờ trên Thời khóa biểu"}>
             <Tag color="cyan" style={{ margin: 0, fontSize: 10 }}>
               Đã chỉnh giờ
             </Tag>
@@ -397,102 +380,33 @@ function BookingCard({ item, highlightBookingId, onEdit, onDetail }) {
         )}
       </div>
 
-      {isOutdoor && item.location && (
-        <div
-          style={{ fontSize: 11, color: "#777", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-          title={item.location}
-        >
-          <EnvironmentOutlined style={{ color: "#d48806", marginRight: 3 }} />
-          {item.location}
-        </div>
-      )}
-
-      {item.spans_into_afternoon && (
-        <div
-          style={{
-            fontSize: 11,
-            color: "#d46b08",
-            background: "#fff7e6",
-            border: "1px dashed #ffd591",
-            borderRadius: 4,
-            padding: "2px 6px",
-            fontWeight: 500,
-          }}
-        >
-          ⚠️ Kéo dài lấn sang ca chiều (đến {item.end_time_str})
-        </div>
-      )}
-
       {hasOverlaps && (
-        <div
-          style={{
-            fontSize: 11,
-            color: "#cf1322",
-            background: "#fff1f0",
-            border: "1px solid #ffa39e",
-            borderRadius: 4,
-            padding: "3px 6px",
-            fontWeight: 600,
-          }}
-        >
-          ⛔ Trùng giờ với{" "}
-          {item.overlapping_bookings
-            .map((o) => `#${o.booking_code} (${o.start_time_str}-${o.end_time_str})`)
-            .join(", ")}
+        <div style={{ fontSize: 11, color: "#cf1322", fontWeight: 600 }}>
+          ⛔ Trùng giờ với {item.overlapping_bookings.map((o) => `#${o.booking_code}`).join(", ")}
         </div>
       )}
 
       {showTravelSuggestion && (
         <div
           onClick={() => onEdit(item, item.suggested_end_time_str)}
-          style={{
-            fontSize: 11,
-            color: "#874d00",
-            background: "linear-gradient(90deg, #fffbe6 0%, #fff1b8 100%)",
-            border: "1px solid #ffe58f",
-            borderRadius: 5,
-            padding: "3px 7px",
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: 5,
-            fontWeight: 500,
-          }}
-          title="Bấm để mở khung chỉnh giờ kết thúc dự kiến đã cộng thời gian đi lại"
+          style={{ fontSize: 11, color: "#874d00", cursor: "pointer", fontWeight: 500 }}
+          title="Bấm để chỉnh giờ kết thúc đã cộng thời gian đi lại"
         >
-          <ThunderboltOutlined style={{ color: "#d48806" }} />
-          <span>
-            Đi xa {item.travel_distance_km}km: gợi ý kết thúc → <strong>{item.suggested_end_time_str}</strong>
-          </span>
+          <ThunderboltOutlined style={{ color: "#d48806", marginRight: 4 }} />
+          Gợi ý kết thúc → <strong>{item.suggested_end_time_str}</strong>
         </div>
       )}
 
-      {item.schedule_note && (
-        <div
-          style={{
-            fontSize: 11,
-            color: "#595959",
-            background: "#f7f5f0",
-            padding: "3px 6px",
-            borderRadius: 4,
-            fontStyle: "italic",
-          }}
-        >
-          📝 {item.schedule_note}
-        </div>
-      )}
-
-      <div style={{ display: "flex", gap: 6, marginTop: 2, paddingTop: 6, borderTop: "1px dashed #f0ebe1" }}>
+      <div style={{ display: "flex", gap: 6, marginTop: 3 }}>
         <Button
           size="small"
           type="primary"
-          icon={<ClockCircleOutlined />}
           style={{ flex: 1, fontSize: 11.5, background: "#BFA16A", borderColor: "#BFA16A" }}
           onClick={() => onEdit(item)}
         >
           Chỉnh giờ
         </Button>
-        <Button size="small" icon={<FileTextOutlined />} style={{ fontSize: 11.5 }} onClick={() => onDetail(item)}>
+        <Button size="small" style={{ fontSize: 11.5 }} onClick={() => onDetail(item)}>
           Chi tiết
         </Button>
       </div>

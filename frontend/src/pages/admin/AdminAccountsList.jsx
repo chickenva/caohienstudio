@@ -16,6 +16,7 @@ import {
   Row,
   Col,
   Card,
+  Form,
 } from "antd";
 import {
   ReloadOutlined,
@@ -25,8 +26,9 @@ import {
   SearchOutlined,
   UserAddOutlined,
   DeleteOutlined,
+  EyeTwoTone,
+  EyeInvisibleOutlined,
 } from "@ant-design/icons";
-import { useNavigate } from "react-router-dom";
 import axios from "axios";
 import dayjs from "dayjs";
 
@@ -53,7 +55,9 @@ const roleLabels = {
 };
 
 const AdminAccountsList = () => {
-  const navigate = useNavigate();
+  const [addForm] = Form.useForm();
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addLoading, setAddLoading] = useState(false);
 
   // Kiểm tra có phải Super Admin không (dựa vào thông tin lưu khi đăng nhập)
   const isSuperAdmin = (() => {
@@ -99,6 +103,35 @@ const AdminAccountsList = () => {
   }, [accounts, statusFilter, searchText]);
 
   const getToken = () => localStorage.getItem("token");
+
+  const handleCloseAddModal = () => {
+    setAddModalOpen(false);
+    addForm.resetFields();
+  };
+
+  const handleCreateAccount = async (values) => {
+    setAddLoading(true);
+    try {
+      await axios.post(
+        `${API_URL}/users/admin/accounts`,
+        {
+          full_name: values.full_name,
+          email: values.email,
+          password: values.password,
+          phone: values.phone || undefined,
+          role: "ADMIN",
+        },
+        { headers: { Authorization: `Bearer ${getToken()}` } },
+      );
+      message.success("Tạo tài khoản quản trị viên thành công!");
+      handleCloseAddModal();
+      fetchAccounts();
+    } catch (err) {
+      message.error(err.response?.data?.message || "Không thể tạo tài khoản");
+    } finally {
+      setAddLoading(false);
+    }
+  };
 
   const fetchAccounts = async () => {
     setLoading(true);
@@ -306,6 +339,14 @@ const AdminAccountsList = () => {
         </div>
 
         <Space>
+          <Button
+            type="primary"
+            icon={<UserAddOutlined />}
+            onClick={() => setAddModalOpen(true)}
+            style={{ background: "#BFA16A", borderColor: "#BFA16A" }}
+          >
+            Thêm quản trị viên
+          </Button>
           <Button icon={<ReloadOutlined />} onClick={fetchAccounts} loading={loading} />
         </Space>
       </div>
@@ -386,6 +427,94 @@ const AdminAccountsList = () => {
           style={{ borderRadius: 12 }}
         />
       </Card>
+
+      <Modal
+        title={
+          <span>
+            <UserAddOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
+            Thêm quản trị viên mới
+          </span>
+        }
+        open={addModalOpen}
+        onCancel={handleCloseAddModal}
+        onOk={() => addForm.submit()}
+        okText="Tạo tài khoản"
+        cancelText="Hủy"
+        confirmLoading={addLoading}
+        okButtonProps={{ style: { background: "#BFA16A", borderColor: "#BFA16A" } }}
+        destroyOnClose
+        width={520}
+      >
+        <Form form={addForm} layout="vertical" onFinish={handleCreateAccount} style={{ marginTop: 16 }}>
+          <Form.Item
+            label="Họ và tên"
+            name="full_name"
+            rules={[
+              { required: true, message: "Vui lòng nhập họ tên" },
+              { min: 2, message: "Họ tên phải có ít nhất 2 ký tự" },
+            ]}
+          >
+            <Input size="large" placeholder="Nguyễn Văn A" />
+          </Form.Item>
+
+          <Row gutter={12}>
+            <Col xs={24} sm={14}>
+              <Form.Item
+                label="Email đăng nhập"
+                name="email"
+                rules={[
+                  { required: true, message: "Vui lòng nhập email" },
+                  { type: "email", message: "Email không hợp lệ" },
+                ]}
+              >
+                <Input size="large" placeholder="admin@caohienstudio.com" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={10}>
+              <Form.Item label="Số điện thoại" name="phone">
+                <Input size="large" placeholder="Tùy chọn" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          <Form.Item
+            label="Mật khẩu"
+            name="password"
+            rules={[
+              { required: true, message: "Vui lòng nhập mật khẩu" },
+              { min: 6, message: "Mật khẩu phải có ít nhất 6 ký tự" },
+            ]}
+          >
+            <Input.Password
+              size="large"
+              placeholder="Tối thiểu 6 ký tự"
+              iconRender={(visible) => (visible ? <EyeTwoTone /> : <EyeInvisibleOutlined />)}
+            />
+          </Form.Item>
+
+          <Form.Item
+            label="Xác nhận mật khẩu"
+            name="confirm_password"
+            dependencies={["password"]}
+            style={{ marginBottom: 0 }}
+            rules={[
+              { required: true, message: "Vui lòng xác nhận mật khẩu" },
+              ({ getFieldValue }) => ({
+                validator(_, value) {
+                  if (!value || getFieldValue("password") === value) return Promise.resolve();
+                  return Promise.reject(new Error("Mật khẩu xác nhận không khớp"));
+                },
+              }),
+            ]}
+          >
+            <Input.Password
+              size="large"
+              placeholder="Nhập lại mật khẩu"
+              iconRender={(visible) => (visible ? <EyeTwoTone /> : <EyeInvisibleOutlined />)}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   );
 };

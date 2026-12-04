@@ -140,27 +140,27 @@ const bookingSchema = new mongoose.Schema(
       min:     0,
     },
 
-    // Trạng thái đơn — luồng chính:
-    //   REQUESTED       → Khách gửi yêu cầu đặt lịch, chờ studio xử lý
-    //   WAITING_PAYMENT → Admin gửi hợp đồng; đơn được giữ tạm 24h, chờ cọc
-    //   CONTRACT_SENT   → Alias legacy của WAITING_PAYMENT, giữ để đọc dữ liệu cũ
+    // Trạng thái đơn — luồng chuẩn 4+1:
+    //   REQUESTED       → Khách gửi yêu cầu đặt lịch, chờ studio tư vấn & lập hợp đồng
+    //   WAITING_PAYMENT → Admin đã gửi hợp đồng; chờ khách chuyển cọc
     //   CONFIRMED       → Admin xác nhận đã nhận cọc (tiền mặt/CK), lịch giữ chính thức
-    //   IN_PROGRESS     → Admin bấm khi buổi chụp bắt đầu
-    //   COMPLETED       → Hoàn thành toàn bộ
+    //                     (tiến độ Sắp chụp / Đang diễn ra / Đã chụp được tính tự động từ start_time & end_time)
+    //   COMPLETED       → Hoàn tất & đã tất toán toàn bộ chi phí
     //   CANCELED        → Đã hủy
-    //   PENDING/DEPOSITED → Legacy, giữ lại để tương thích dữ liệu cũ
+    //   CONTRACT_SENT / IN_PROGRESS / PENDING / DEPOSITED → Legacy, chỉ giữ trong enum để đọc dữ liệu cũ
     status: {
       type: String,
       enum: [
         "REQUESTED",
-        "CONTRACT_SENT",
         "WAITING_PAYMENT",
         "CONFIRMED",
-        "IN_PROGRESS",
         "COMPLETED",
         "CANCELED",
-        "PENDING",   // legacy
-        "DEPOSITED", // legacy
+        // Legacy (backward-compat cho dữ liệu cũ trong DB)
+        "CONTRACT_SENT",
+        "IN_PROGRESS",
+        "PENDING",
+        "DEPOSITED",
       ],
       default: "REQUESTED",
     },

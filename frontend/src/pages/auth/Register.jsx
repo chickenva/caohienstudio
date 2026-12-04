@@ -302,7 +302,7 @@ const Register = () => {
                 { required: true, message: "Vui lòng nhập mật khẩu!" },
                 {
                   pattern:
-                    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>\.]).{8,16}$/,
+                    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>.]).{8,16}$/,
                   message: "Mật khẩu chưa đạt yêu cầu bảo mật!",
                 },
               ]}

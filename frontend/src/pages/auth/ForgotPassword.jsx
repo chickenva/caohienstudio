@@ -234,7 +234,7 @@ const ForgotPassword = () => {
                 { required: true, message: "Vui lòng nhập mật khẩu mới!" },
                 {
                   pattern:
-                    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>\.]).{8,16}$/,
+                    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>.]).{8,16}$/,
                   message: "Mật khẩu chưa đạt yêu cầu bảo mật!",
                 },
               ]}

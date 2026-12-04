@@ -53,6 +53,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import dayjs from "dayjs";
 import { getBandForDistance } from "../../utils/shootingLocations";
+import { getStatusConfig, getBookingSchedulePhase } from "../../utils/bookingStatus";
 import TimetableWidget, { useTimetableWidgetState } from "../../components/admin/TimetableWidget";
 import "./AdminOrderDetail.css";
 
@@ -86,18 +87,6 @@ const SESSION_DEFAULT_HOURS = {
   EVENING: { start: "17:30", end: "21:30" },
   FULL_DAY: { start: "08:00", end: "17:00" },
   CUSTOM: { start: "08:00", end: "12:00" },
-};
-
-const statusConfig = {
-  REQUESTED: { color: "orange", text: "Yêu cầu mới" },
-  CONTRACT_SENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  WAITING_PAYMENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  CONFIRMED: { color: "blue", text: "Đã xác nhận" },
-  IN_PROGRESS: { color: "geekblue", text: "Đang chụp" },
-  COMPLETED: { color: "green", text: "Hoàn thành" },
-  CANCELED: { color: "red", text: "Đã hủy" },
-  PENDING: { color: "gold", text: "Chờ cọc (cũ)" },
-  DEPOSITED: { color: "cyan", text: "Đã cọc (cũ)" },
 };
 
 const getServiceId = (service) => String(service?._id || service || "");
@@ -772,19 +761,23 @@ export default function AdminOrderDetail() {
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <span style={{ fontSize: 16, fontWeight: 700 }}>Chi tiết đơn đặt lịch</span>
                 <Text code className="order-code-badge">#{orderCode}</Text>
-                {booking && (
-                  <Tag color={statusConfig[currentStatus]?.color || "default"} style={{ margin: 0, fontWeight: 600 }}>
-                    {statusConfig[currentStatus]?.text || currentStatus}
-                  </Tag>
-                )}
+                {booking && (() => {
+                  const cfg = getStatusConfig(currentStatus);
+                  const phase = getBookingSchedulePhase(booking);
+                  return (
+                    <>
+                      <Tag color={cfg.color} style={{ margin: 0, fontWeight: 600 }}>
+                        {cfg.text}
+                      </Tag>
+                      {phase && (
+                        <Tag color={phase.color} style={{ margin: 0, fontWeight: 500 }}>
+                          {phase.text}
+                        </Tag>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
-              <Button
-                icon={<CalendarOutlined />}
-                style={{ borderColor: "#BFA16A", color: "#8B7045", fontWeight: 600 }}
-                onClick={() => setTimetableModalOpen((prev) => !prev)}
-              >
-                {timetableModalOpen ? "Tắt widget Thời khóa biểu" : "Bật widget Thời khóa biểu"}
-              </Button>
             </div>
           }
         >
@@ -897,18 +890,7 @@ export default function AdminOrderDetail() {
 
               {/* THỜI GIAN & ĐỊA ĐIỂM */}
               <Divider orientation="left" className="form-divider">
-                <Space size={12}>
-                  <span>3. Thời gian & Địa điểm chụp</span>
-                  <Button
-                    size="small"
-                    type="dashed"
-                    icon={<CalendarOutlined />}
-                    style={{ borderColor: "#BFA16A", color: "#8B7045", fontSize: 12 }}
-                    onClick={() => setTimetableModalOpen(true)}
-                  >
-                    Tra cứu Thời khóa biểu rảnh/bận
-                  </Button>
-                </Space>
+                3. Thời gian & Địa điểm chụp
               </Divider>
               <Row gutter={16}>
                 <Col xs={24} md={6}>

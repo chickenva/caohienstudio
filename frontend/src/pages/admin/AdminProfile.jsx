@@ -218,95 +218,68 @@ const AdminProfile = () => {
       </div>
 
       <Row gutter={[24, 24]}>
-        <Col xs={24} lg={8}>
+        <Col xs={24}>
           <Card
             bordered={false}
             style={{
-              textAlign: "center",
               borderRadius: 12,
               border: "1px solid #efebe4",
               boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
               background: "#ffffff",
             }}
           >
-            <Avatar
-              size={110}
-              src={user.avatar || user.portfolio?.avatar}
-              icon={<UserOutlined />}
-              style={{
-                backgroundColor: "#BFA16A",
-                marginBottom: 18,
-              }}
-            />
-
-            <Title level={4} style={{ marginBottom: 6, fontWeight: 700 }}>
-              {user.full_name || user.fullName || "Admin"}
-            </Title>
-
-            <Tag color="gold" style={{ marginBottom: 16, borderRadius: 4, fontWeight: 600, padding: "2px 10px" }}>
-              {user.role === "ADMIN" ? "QUẢN TRỊ VIÊN" : user.role || "ADMIN"}
-            </Tag>
-
-            <Divider style={{ margin: "16px 0" }} />
-
-            <div style={{ textAlign: "left" }}>
-              <p style={{ marginBottom: 12, color: "#595959" }}>
-                <MailOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
-                {user.email || "Chưa có email"}
-              </p>
-
-              <p style={{ marginBottom: 0, color: "#595959" }}>
-                <PhoneOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
-                {user.phone || "Chưa cập nhật số điện thoại"}
-              </p>
+            <div style={{ display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap" }}>
+              <Avatar
+                size={96}
+                src={user.avatar || user.portfolio?.avatar}
+                icon={<UserOutlined />}
+                style={{ backgroundColor: "#BFA16A", flexShrink: 0 }}
+              />
+              <div style={{ flex: 1, minWidth: 220 }}>
+                <Title level={4} style={{ marginBottom: 6, fontWeight: 700 }}>
+                  {user.full_name || user.fullName || "Admin"}
+                </Title>
+                <Tag color="gold" style={{ borderRadius: 4, fontWeight: 600, padding: "2px 10px", marginRight: 0 }}>
+                  {user.role === "ADMIN" ? "QUẢN TRỊ VIÊN" : user.role || "ADMIN"}
+                </Tag>
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10, color: "#595959" }}>
+                <span>
+                  <MailOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
+                  {user.email || "Chưa có email"}
+                </span>
+                <span>
+                  <PhoneOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
+                  {user.phone || "Chưa cập nhật số điện thoại"}
+                </span>
+              </div>
             </div>
           </Card>
         </Col>
 
-        <Col xs={24} lg={16}>
+        <Col xs={24} lg={12}>
           <Card
             title={<span style={{ fontWeight: 700 }}>Cập nhật thông tin</span>}
             bordered={false}
             style={{
+              height: "100%",
               borderRadius: 12,
               border: "1px solid #efebe4",
-              marginBottom: 24,
               boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
             }}
           >
             <Form form={form} layout="vertical" onFinish={handleUpdateProfile}>
-              <Row gutter={16}>
-                <Col xs={24} md={12}>
-                  <Form.Item
-                    label="Họ và tên"
-                    name="full_name"
-                    rules={[
-                      {
-                        required: true,
-                        message: "Vui lòng nhập họ tên",
-                      },
-                    ]}
-                  >
-                    <Input
-                      prefix={<UserOutlined />}
-                      placeholder="Nhập họ và tên"
-                      size="large"
-                      style={{ borderRadius: 8 }}
-                    />
-                  </Form.Item>
-                </Col>
+              <Form.Item
+                label="Họ và tên"
+                name="full_name"
+                rules={[{ required: true, message: "Vui lòng nhập họ tên" }]}
+              >
+                <Input prefix={<UserOutlined />} placeholder="Nhập họ và tên" size="large" style={{ borderRadius: 8 }} />
+              </Form.Item>
 
-                <Col xs={24} md={12}>
-                  <Form.Item label="Số điện thoại" name="phone">
-                    <Input
-                      prefix={<PhoneOutlined />}
-                      placeholder="Nhập số điện thoại"
-                      size="large"
-                      style={{ borderRadius: 8 }}
-                    />
-                  </Form.Item>
-                </Col>
-              </Row>
+              <Form.Item label="Số điện thoại" name="phone">
+                <Input prefix={<PhoneOutlined />} placeholder="Nhập số điện thoại" size="large" style={{ borderRadius: 8 }} />
+              </Form.Item>
 
               <Form.Item label="Email" name="email">
                 <Input prefix={<MailOutlined />} disabled size="large" style={{ borderRadius: 8 }} />
@@ -317,129 +290,73 @@ const AdminProfile = () => {
                 htmlType="submit"
                 icon={<SaveOutlined />}
                 loading={loading}
-                style={{
-                  background: "#BFA16A",
-                  borderColor: "#BFA16A",
-                  borderRadius: 8,
-                  height: 40,
-                  padding: "0 24px",
-                }}
+                style={{ background: "#BFA16A", borderColor: "#BFA16A", borderRadius: 8, height: 40, padding: "0 24px" }}
               >
                 Lưu thay đổi
               </Button>
             </Form>
           </Card>
+        </Col>
 
+        <Col xs={24} lg={12}>
           <Card
             title={<span style={{ fontWeight: 700 }}>Đổi mật khẩu</span>}
             bordered={false}
             style={{
+              height: "100%",
               borderRadius: 12,
               border: "1px solid #efebe4",
               boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
             }}
           >
-            <Form
-              form={passwordForm}
-              layout="vertical"
-              onFinish={handleChangePassword}
-            >
+            <Form form={passwordForm} layout="vertical" onFinish={handleChangePassword}>
               <Form.Item
                 label="Mật khẩu hiện tại"
                 name="oldPassword"
-                rules={[
-                  {
-                    required: true,
-                    message: "Vui lòng nhập mật khẩu hiện tại",
-                  },
-                ]}
+                rules={[{ required: true, message: "Vui lòng nhập mật khẩu hiện tại" }]}
               >
-                <Input.Password
-                  prefix={<LockOutlined />}
-                  placeholder="Nhập mật khẩu hiện tại"
-                  size="large"
-                  style={{ borderRadius: 8 }}
-                />
+                <Input.Password prefix={<LockOutlined />} placeholder="Nhập mật khẩu hiện tại" size="large" style={{ borderRadius: 8 }} />
               </Form.Item>
 
-              <Row gutter={16}>
-                <Col xs={24} md={12}>
-                  <Form.Item
-                    label="Mật khẩu mới"
-                    name="newPassword"
-                    rules={[
-                      {
-                        required: true,
-                        message: "Vui lòng nhập mật khẩu mới",
-                      },
-                      {
-                        min: 6,
-                        message: "Mật khẩu mới phải có ít nhất 6 ký tự",
-                      },
-                    ]}
-                  >
-                    <Input.Password
-                      prefix={<LockOutlined />}
-                      placeholder="Nhập mật khẩu mới"
-                      size="large"
-                      style={{ borderRadius: 8 }}
-                    />
-                  </Form.Item>
-                </Col>
+              <Form.Item
+                label="Mật khẩu mới"
+                name="newPassword"
+                rules={[
+                  { required: true, message: "Vui lòng nhập mật khẩu mới" },
+                  { min: 6, message: "Mật khẩu mới phải có ít nhất 6 ký tự" },
+                ]}
+              >
+                <Input.Password prefix={<LockOutlined />} placeholder="Nhập mật khẩu mới" size="large" style={{ borderRadius: 8 }} />
+              </Form.Item>
 
-                <Col xs={24} md={12}>
-                  <Form.Item
-                    label="Xác nhận mật khẩu mới"
-                    name="confirmPassword"
-                    dependencies={["newPassword"]}
-                    rules={[
-                      {
-                        required: true,
-                        message: "Vui lòng xác nhận mật khẩu mới",
-                      },
-                      ({ getFieldValue }) => ({
-                        validator(_, value) {
-                          if (
-                            !value ||
-                            getFieldValue("newPassword") === value
-                          ) {
-                            return Promise.resolve();
-                          }
+              <Form.Item
+                label="Xác nhận mật khẩu mới"
+                name="confirmPassword"
+                dependencies={["newPassword"]}
+                rules={[
+                  { required: true, message: "Vui lòng xác nhận mật khẩu mới" },
+                  ({ getFieldValue }) => ({
+                    validator(_, value) {
+                      if (!value || getFieldValue("newPassword") === value) {
+                        return Promise.resolve();
+                      }
+                      return Promise.reject(new Error("Mật khẩu xác nhận không khớp"));
+                    },
+                  }),
+                ]}
+              >
+                <Input.Password prefix={<LockOutlined />} placeholder="Nhập lại mật khẩu mới" size="large" style={{ borderRadius: 8 }} />
+              </Form.Item>
 
-                          return Promise.reject(
-                            new Error("Mật khẩu xác nhận không khớp"),
-                          );
-                        },
-                      }),
-                    ]}
-                  >
-                    <Input.Password
-                      prefix={<LockOutlined />}
-                      placeholder="Nhập lại mật khẩu mới"
-                      size="large"
-                      style={{ borderRadius: 8 }}
-                    />
-                  </Form.Item>
-                </Col>
-              </Row>
-
-              <Space>
-                <Button
-                  type="primary"
-                  htmlType="submit"
-                  icon={<LockOutlined />}
-                  loading={passLoading}
-                  style={{
-                    background: "#BFA16A",
-                    borderColor: "#BFA16A",
-                    borderRadius: 8,
-                    height: 40,
-                    padding: "0 24px",
-                  }}
-                >
-                  Cập nhật mật khẩu
-                </Button>
-              </Space>
+              <Button
+                type="primary"
+                htmlType="submit"
+                icon={<LockOutlined />}
+                loading={passLoading}
+                style={{ background: "#BFA16A", borderColor: "#BFA16A", borderRadius: 8, height: 40, padding: "0 24px" }}
+              >
+                Cập nhật mật khẩu
+              </Button>
             </Form>
           </Card>
         </Col>

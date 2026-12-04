@@ -61,6 +61,12 @@ import dayjs from "dayjs";
 import isSameOrAfter from "dayjs/plugin/isSameOrAfter";
 import isSameOrBefore from "dayjs/plugin/isSameOrBefore";
 import { getBandForDistance } from "../../utils/shootingLocations";
+import {
+  ADMIN_STATUS_OPTIONS,
+  getStatusConfig,
+  normalizeBookingStatus,
+  getBookingSchedulePhase,
+} from "../../utils/bookingStatus";
 
 dayjs.extend(isSameOrAfter);
 dayjs.extend(isSameOrBefore);
@@ -127,27 +133,7 @@ const getAddonServicesForMain = (services, mainServiceIds = []) => {
   return uniqueAddons;
 };
 
-const statusOptions = [
-  { value: "ALL", label: "Tất cả trạng thái" },
-  { value: "REQUESTED", label: "Yêu cầu mới" },
-  { value: "WAITING_PAYMENT", label: "Đã gửi HĐ / Chờ cọc" },
-  { value: "CONFIRMED", label: "Đã xác nhận" },
-  { value: "IN_PROGRESS", label: "Đang chụp" },
-  { value: "COMPLETED", label: "Hoàn thành" },
-  { value: "CANCELED", label: "Đã hủy" },
-];
-
-const statusConfig = {
-  REQUESTED: { color: "orange", text: "Yêu cầu mới" },
-  CONTRACT_SENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  WAITING_PAYMENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  CONFIRMED: { color: "blue", text: "Đã xác nhận" },
-  IN_PROGRESS: { color: "geekblue", text: "Đang chụp" },
-  COMPLETED: { color: "green", text: "Hoàn thành" },
-  CANCELED: { color: "red", text: "Đã hủy" },
-  PENDING: { color: "gold", text: "Chờ cọc (cũ)" },
-  DEPOSITED: { color: "cyan", text: "Đã cọc (cũ)" },
-};
+const statusOptions = ADMIN_STATUS_OPTIONS;
 
 // Trang admin quản lý toàn bộ vòng đời đơn: yêu cầu, hợp đồng, thanh toán và hoàn thành.
 export default function AdminOrders() {
@@ -180,13 +166,11 @@ export default function AdminOrders() {
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelTarget, setCancelTarget] = useState(null);
 
-  // Modal hoàn thành
+  // Modal hoàn tất & tất toán
   const [completeModalOpen, setCompleteModalOpen] = useState(false);
   const [completeTarget, setCompleteTarget] = useState(null);
-
-  // Modal đang chụp
-  const [progressModalOpen, setProgressModalOpen] = useState(false);
-  const [progressTarget, setProgressTarget] = useState(null);
+  const [completePaymentMethod, setCompletePaymentMethod] = useState("CASH");
+  const [completePaymentNote, setCompletePaymentNote] = useState("");
 
   // Modal dời lịch (đơn CONFIRMED)
   const [rescheduleModalOpen, setRescheduleModalOpen] = useState(false);
@@ -261,18 +245,31 @@ export default function AdminOrders() {
     }
   }, [servicesList.length]);
 
-  // Render tag trạng thái đơn theo cấu hình màu/text.
-  const renderStatus = (status) => {
-    const config = statusConfig[status] || { color: "default", text: status || "KhĂ´ng rĂµ" };
-    return <Tag color={config.color}>{config.text.toUpperCase()}</Tag>;
+  // Render tag trạng thái đơn theo chuẩn 4+1, kèm badge tiến độ thực tế cho đơn CONFIRMED.
+  const renderStatus = (status, record = null) => {
+    const config = getStatusConfig(status);
+    const phase = record ? getBookingSchedulePhase(record) : null;
+    return (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+        <Tag color={config.color} style={{ margin: 0 }}>{config.text.toUpperCase()}</Tag>
+        {phase && (
+          <Tag color={phase.color} style={{ margin: 0, fontSize: 11, lineHeight: "17px" }}>
+            {phase.text}
+          </Tag>
+        )}
+      </div>
+    );
   };
   const handleViewDetail = (record) => { setSelectedBooking(record); setDetailOpen(true); };
   // Mở modal xác nhận hủy đơn.
   const openCancelModal = (record) => { setCancelTarget(record); setCancelModalOpen(true); };
-  // Mở modal xác nhận hoàn thành đơn.
-  const openCompleteModal = (record) => { setCompleteTarget(record); setCompleteModalOpen(true); };
-  // Mở modal chuyển đơn sang trạng thái đang thực hiện.
-  const openProgressModal = (record) => { setProgressTarget(record); setProgressModalOpen(true); };
+  // Mở modal xác nhận hoàn tất & tất toán đơn.
+  const openCompleteModal = (record) => {
+    setCompleteTarget(record);
+    setCompletePaymentMethod("CASH");
+    setCompletePaymentNote("");
+    setCompleteModalOpen(true);
+  };
 
   // Mở modal cài đặt QR Studio
   const openStudioQrModal = async () => {
@@ -433,17 +430,19 @@ export default function AdminOrders() {
   };
 
   // Gọi API đổi trạng thái đơn theo transition backend cho phép.
-  const executeUpdateStatus = async (bookingId, newStatus, onSuccess) => {
+  const executeUpdateStatus = async (bookingId, newStatus, onSuccess, extraPayload = {}) => {
     setUpdatingId(bookingId);
     try {
-      await axios.put(
+      const res = await axios.put(
         `${API_URL}/bookings/${bookingId}/status`,
-        { status: newStatus },
+        { status: newStatus, ...extraPayload },
         { headers: { Authorization: `Bearer ${getToken()}` } },
       );
-      message.success("Cập nhật trạng thái thành công");
+      message.success(newStatus === "COMPLETED" ? "Đã hoàn tất & tất toán đơn hàng!" : "Cập nhật trạng thái thành công");
       fetchBookings();
-      if (selectedBooking?._id === bookingId) setSelectedBooking(prev => ({ ...prev, status: newStatus }));
+      if (selectedBooking?._id === bookingId) {
+        setSelectedBooking(res.data || ((prev) => ({ ...prev, status: newStatus })));
+      }
       if (onSuccess) onSuccess();
     } catch (err) {
       message.error(err.response?.data?.message || "Không thể cập nhật trạng thái");
@@ -461,20 +460,23 @@ export default function AdminOrders() {
     });
   };
 
-  // Xác nhận hoàn thành đơn sau khi studio đã xử lý xong.
+  // Xác nhận hoàn tất & tất toán đơn hàng.
   const handleConfirmComplete = async () => {
     if (!completeTarget) return;
-    await executeUpdateStatus(completeTarget._id, "COMPLETED", () => {
-      setCompleteModalOpen(false); setCompleteTarget(null);
-    });
-  };
-
-  // Chuyển đơn CONFIRMED sang IN_PROGRESS khi bắt đầu buổi chụp.
-  const handleStartProgress = async () => {
-    if (!progressTarget) return;
-    await executeUpdateStatus(progressTarget._id, "IN_PROGRESS", () => {
-      setProgressModalOpen(false); setProgressTarget(null);
-    });
+    await executeUpdateStatus(
+      completeTarget._id,
+      "COMPLETED",
+      () => {
+        setCompleteModalOpen(false);
+        setCompleteTarget(null);
+        setCompletePaymentMethod("CASH");
+        setCompletePaymentNote("");
+      },
+      {
+        payment_method: completePaymentMethod,
+        payment_note: completePaymentNote,
+      },
+    );
   };
 
   // Admin xác nhận đã nhận cọc thủ công (CASH/TRANSFER) → booking chuyển CONFIRMED.
@@ -569,14 +571,16 @@ export default function AdminOrders() {
         const addons = getBookingAddons(record);
         return (
           <div>
-            <div style={{ fontWeight: 600 }}>
-              {mainServices.map(service => service?.name).filter(Boolean).join(", ") || record.service_id?.name || "Dịch vụ"}
-            </div>
-            {addons.length > 0 && (
-              <div style={{ fontSize: 11, color: "#666", marginTop: 2 }}>
-                + {addons.map(service => service?.name || "Gói đi kèm").join(", ")}
+            {(mainServices.length > 0 ? mainServices : [{ name: "Dịch vụ" }]).map((service, idx) => (
+              <div key={service?._id || idx} style={{ fontWeight: 600 }}>
+                {service?.name || "Dịch vụ"}
               </div>
-            )}
+            ))}
+            {addons.map((service, idx) => (
+              <div key={service?._id || idx} style={{ fontSize: 11, color: "#666", marginTop: 2 }}>
+                + {service?.name || "Gói đi kèm"}
+              </div>
+            ))}
           </div>
         );
       },
@@ -616,44 +620,50 @@ export default function AdminOrders() {
       title: "TRẠNG THÁI",
       dataIndex: "status",
       key: "status",
-      render: renderStatus,
+      render: (status, record) => renderStatus(status, record),
     },
     {
       title: "THAO TÁC",
       key: "action",
       align: "right",
-      render: (_, record) => (
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, flexWrap: "wrap" }}>
-          {record.status === "REQUESTED" && (
-            <Tooltip title="Chỉnh thông tin đơn & Biên tập hợp đồng">
-              <Button icon={<EditOutlined />} size="small" style={{ borderColor: "#BFA16A", color: "#BFA16A" }} onClick={() => navigate(`/admin/orders/${record._id}`)}>Chỉnh sửa</Button>
-            </Tooltip>
-          )}
-          {["CONTRACT_SENT", "WAITING_PAYMENT"].includes(record.status) && (
-            <Tooltip title="Xác nhận đã nhận tiền cọc từ khách">
-              <Button
-                size="small"
-                type="primary"
-                style={{ background: "#BFA16A", borderColor: "#BFA16A" }}
-                onClick={() => openDepositModal(record)}
-              >
-                Xác nhận đã cọc
-              </Button>
-            </Tooltip>
-          )}
-          {record.status === "CONFIRMED" && (
-            <Tooltip title="Đánh dấu bắt đầu buổi chụp">
-              <Button size="small" type="primary" style={{ background: "#BFA16A", borderColor: "#BFA16A" }} onClick={() => openProgressModal(record)}>Bắt đầu</Button>
-            </Tooltip>
-          )}
-          {record.status === "IN_PROGRESS" && (
-            <Tooltip title="Xác nhận hoàn thành đơn hàng">
-              <Button size="small" type="primary" style={{ background: "#BFA16A", borderColor: "#BFA16A" }} onClick={() => openCompleteModal(record)}>Hoàn thành</Button>
-            </Tooltip>
-          )}
-          <Button icon={<EyeOutlined />} size="small" onClick={() => handleViewDetail(record)}>Chi tiết</Button>
-        </div>
-      ),
+      render: (_, record) => {
+        const normalizedStatus = normalizeBookingStatus(record.status);
+        return (
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, flexWrap: "wrap" }}>
+            {normalizedStatus === "REQUESTED" && (
+              <Tooltip title="Chỉnh thông tin đơn & Biên tập hợp đồng">
+                <Button icon={<EditOutlined />} size="small" style={{ borderColor: "#BFA16A", color: "#BFA16A" }} onClick={() => navigate(`/admin/orders/${record._id}`)}>Chỉnh sửa</Button>
+              </Tooltip>
+            )}
+            {normalizedStatus === "WAITING_PAYMENT" && (
+              <Tooltip title="Xác nhận đã nhận tiền cọc từ khách">
+                <Button
+                  size="small"
+                  type="primary"
+                  style={{ background: "#BFA16A", borderColor: "#BFA16A" }}
+                  onClick={() => openDepositModal(record)}
+                >
+                  Xác nhận đã cọc
+                </Button>
+              </Tooltip>
+            )}
+            {normalizedStatus === "CONFIRMED" && (
+              <Tooltip title="Xác nhận hoàn tất buổi chụp & tất toán phần còn lại">
+                <Button
+                  size="small"
+                  type="primary"
+                  icon={<CheckCircleOutlined />}
+                  style={{ background: "#52c41a", borderColor: "#52c41a" }}
+                  onClick={() => openCompleteModal(record)}
+                >
+                  Hoàn tất
+                </Button>
+              </Tooltip>
+            )}
+            <Button icon={<EyeOutlined />} size="small" onClick={() => handleViewDetail(record)}>Chi tiết</Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -680,21 +690,8 @@ export default function AdminOrders() {
   return (
     <div>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20, gap: 16, flexWrap: "wrap" }}>
-        <Space wrap size={16} align="center">
-          <Title level={3} style={{ marginBottom: 0, fontWeight: 700 }}>Quản Lý Đơn Đặt Lịch</Title>
-          <Button icon={<CalendarOutlined />} onClick={() => navigate("/admin/timetable")}>
-            Xem Thời khóa biểu
-          </Button>
-        </Space>
+        <Title level={3} style={{ marginBottom: 0, fontWeight: 700 }}>Quản Lý Đơn Đặt Lịch</Title>
         <Space wrap>
-          <Button
-            type="primary"
-            icon={<PlusOutlined />}
-            onClick={() => navigate("/admin/orders/create")}
-            style={{ background: "#BFA16A", borderColor: "#BFA16A" }}
-          >
-            Tạo đơn đặt hộ
-          </Button>
           <Button icon={<QrcodeOutlined />} onClick={openStudioQrModal} style={{ borderColor: "#000", color: "#000", background: "#fff" }}>
             QR Thanh toán Studio
           </Button>
@@ -813,33 +810,22 @@ export default function AdminOrders() {
             ];
           }
 
-          if (st === "CONFIRMED") {
+          if (normalizeBookingStatus(st) === "CONFIRMED") {
             return [
+              <Button key="complete" type="primary" icon={<CheckCircleOutlined />} onClick={() => { setDetailOpen(false); openCompleteModal(selectedBooking); }} style={{ background: "#52c41a", borderColor: "#52c41a" }}>
+                Hoàn tất & Tất toán
+              </Button>,
               <Button key="cancel" danger icon={<CloseCircleOutlined />} onClick={() => { setDetailOpen(false); openCancelModal(selectedBooking); }}>
                 Hủy đơn
-              </Button>,
-              <Button key="contract" icon={<QrcodeOutlined />} style={{ color: "#08979c", borderColor: "#08979c" }} onClick={() => { setDetailOpen(false); openContractViewModal(selectedBooking); }}>
-                Hợp đồng
-              </Button>,
-              <Button key="edit" icon={<EditOutlined />} style={{ borderColor: "#BFA16A", color: "#BFA16A" }} onClick={() => { setDetailOpen(false); navigate(`/admin/orders/${selectedBooking._id}`); }}>
-                Chỉnh sửa
-              </Button>,
-              <Button key="close" onClick={() => setDetailOpen(false)}>
-                Đóng
-              </Button>,
-            ];
-          }
-
-          if (st === "IN_PROGRESS") {
-            return [
-              <Button key="complete" type="primary" onClick={() => { setDetailOpen(false); openCompleteModal(selectedBooking); }} style={{ background: "#BFA16A", borderColor: "#BFA16A" }}>
-                Hoàn thành
               </Button>,
               (selectedBooking.contract_token || selectedBooking.contract_file_url) && (
                 <Button key="contract" icon={<QrcodeOutlined />} style={{ color: "#08979c", borderColor: "#08979c" }} onClick={() => { setDetailOpen(false); openContractViewModal(selectedBooking); }}>
                   Hợp đồng
                 </Button>
               ),
+              <Button key="edit" icon={<EditOutlined />} style={{ borderColor: "#BFA16A", color: "#BFA16A" }} onClick={() => { setDetailOpen(false); navigate(`/admin/orders/${selectedBooking._id}`); }}>
+                Chỉnh sửa
+              </Button>,
               <Button key="close" onClick={() => setDetailOpen(false)}>
                 Đóng
               </Button>,
@@ -871,14 +857,57 @@ export default function AdminOrders() {
               </div>
             </Descriptions.Item>
             <Descriptions.Item label="Gói chính">
-              {selectedBooking.original_service_ids?.length > 0
-                ? selectedBooking.original_service_ids.map(s => s?.name).filter(Boolean).join(", ")
-                : selectedBooking.service_id?.name}
+              {(() => {
+                const mains = selectedBooking.original_service_ids?.length > 0
+                  ? selectedBooking.original_service_ids
+                  : selectedBooking.service_id ? [selectedBooking.service_id] : [];
+                return mains.length > 0 ? (
+                  <div style={{ display: "flex", flexDirection: "column" }}>
+                    {mains.map((service, idx) => (
+                      <div
+                        key={service?._id || idx}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 12,
+                          padding: "5px 0",
+                          borderTop: idx === 0 ? "none" : "1px dashed #eee",
+                        }}
+                      >
+                        <strong>{service?.name || "Gói chụp"}</strong>
+                        {service?.base_price != null && (
+                          <span style={{ color: "#666" }}>{Number(service.base_price).toLocaleString("vi-VN")}đ</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : "—";
+              })()}
             </Descriptions.Item>
             <Descriptions.Item label="Gói đi kèm">
-              {getBookingAddons(selectedBooking).length > 0
-                ? getBookingAddons(selectedBooking).map(service => service?.name || "Gói đi kèm").join(", ")
-                : "Không có"}
+              {getBookingAddons(selectedBooking).length > 0 ? (
+                <div style={{ display: "flex", flexDirection: "column" }}>
+                  {getBookingAddons(selectedBooking).map((service, idx) => (
+                    <div
+                      key={service?._id || idx}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        padding: "5px 0",
+                        borderTop: idx === 0 ? "none" : "1px dashed #eee",
+                      }}
+                    >
+                      <span>+ {service?.name || "Gói đi kèm"}</span>
+                      {service?.base_price != null && (
+                        <span style={{ color: "#666" }}>{Number(service.base_price).toLocaleString("vi-VN")}đ</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                "Không có"
+              )}
             </Descriptions.Item>
             <Descriptions.Item label="Ngày / buổi chụp">
               {dayjs(selectedBooking.start_time).format("DD/MM/YYYY")}
@@ -919,7 +948,7 @@ export default function AdminOrders() {
                 {(selectedBooking.remaining_amount || 0).toLocaleString("vi-VN")}đ
               </strong>
             </Descriptions.Item>
-            <Descriptions.Item label="Trạng thái">{renderStatus(selectedBooking.status)}</Descriptions.Item>
+            <Descriptions.Item label="Trạng thái">{renderStatus(selectedBooking.status, selectedBooking)}</Descriptions.Item>
             {selectedBooking.contract_sent_at && (
               <Descriptions.Item label="Gửi HĐ lúc">
                 {dayjs(selectedBooking.contract_sent_at).format("HH:mm DD/MM/YYYY")}
@@ -964,43 +993,28 @@ export default function AdminOrders() {
         </div>
       </Modal>
 
-      {/* ===== MODAL BẮT ĐẦU CHỤP ===== */}
-      <Modal open={progressModalOpen} style={{ maxWidth: "95vw" }} onCancel={() => { if (!updatingId) { setProgressModalOpen(false); setProgressTarget(null); } }}
-        footer={null} centered width={440} closable={!updatingId} maskClosable={!updatingId}>
-        <div style={{ textAlign: "center", padding: "8px 0 4px" }}>
-          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 10 }}>Bắt đầu buổi chụp?</div>
-          <div style={{ background: "#fafafa", border: "1px solid #f0f0f0", borderRadius: 8, padding: "12px 16px", marginBottom: 20, textAlign: "left" }}>
-            <div style={{ marginBottom: 4 }}><Text type="secondary">Khách hàng: </Text><Text strong>{getBookingCustomerInfo(progressTarget).full_name}</Text></div>
-            <div style={{ marginBottom: 4 }}>
-              <Text type="secondary">Lịch chụp: </Text>
-              <Text strong style={{ color: "#BFA16A" }}>
-                {progressTarget?.start_time
-                  ? `${dayjs(progressTarget.start_time).format("DD/MM/YYYY")}${progressTarget.shooting_session ? ` (${dayjs(progressTarget.start_time).format("HH:mm")} - ${dayjs(progressTarget.end_time).format("HH:mm")})` : " (Chưa chốt buổi/giờ)"}`
-                  : "Chưa chọn lịch"}
-              </Text>
-            </div>
-            <div style={{ marginBottom: 4 }}>
-              <Text type="secondary">Địa điểm: </Text>
-              <Text strong>{progressTarget?.location || (progressTarget?.shooting_type === "STUDIO" ? "Cao Hiển Studio" : "Ngoại cảnh")}</Text>
-            </div>
-            <div><Text type="secondary">Mã đơn: </Text><Text code>#{progressTarget?._id?.slice(-8).toUpperCase()}</Text></div>
+      {/* ===== MODAL HOÀN TẤT & TẤT TOÁN ===== */}
+      <Modal
+        open={completeModalOpen}
+        style={{ maxWidth: "95vw" }}
+        onCancel={() => { if (!updatingId) { setCompleteModalOpen(false); setCompleteTarget(null); } }}
+        footer={null}
+        centered
+        width={480}
+        closable={!updatingId}
+        maskClosable={!updatingId}
+      >
+        <div style={{ padding: "8px 0 4px" }}>
+          <div style={{ textAlign: "center", marginBottom: 14 }}>
+            <CheckCircleOutlined style={{ fontSize: 44, color: "#52c41a", marginBottom: 10 }} />
+            <div style={{ fontSize: 18, fontWeight: 700 }}>Xác nhận hoàn tất & tất toán?</div>
           </div>
-          <Space>
-            <Button size="large" onClick={() => { setProgressModalOpen(false); setProgressTarget(null); }} disabled={!!updatingId} style={{ minWidth: 120 }}>Hủy</Button>
-            <Button type="primary" size="large" loading={!!updatingId} onClick={handleStartProgress} style={{ minWidth: 160, background: "#BFA16A", borderColor: "#BFA16A" }}>
-              Bắt đầu
-            </Button>
-          </Space>
-        </div>
-      </Modal>
 
-      {/* ===== MODAL HOÀN THÀNH ===== */}
-      <Modal open={completeModalOpen} style={{ maxWidth: "95vw" }} onCancel={() => { if (!updatingId) { setCompleteModalOpen(false); setCompleteTarget(null); } }}
-        footer={null} centered width={440} closable={!updatingId} maskClosable={!updatingId}>
-        <div style={{ textAlign: "center", padding: "8px 0 4px" }}>
-          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 10 }}>Xác nhận hoàn thành?</div>
-          <div style={{ background: "#fafafa", border: "1px solid #f0f0f0", borderRadius: 8, padding: "12px 16px", marginBottom: 20, textAlign: "left" }}>
-            <div style={{ marginBottom: 4 }}><Text type="secondary">Khách hàng: </Text><Text strong>{getBookingCustomerInfo(completeTarget).full_name}</Text></div>
+          <div style={{ background: "#fafafa", border: "1px solid #f0f0f0", borderRadius: 8, padding: "12px 16px", marginBottom: 16 }}>
+            <div style={{ marginBottom: 4 }}>
+              <Text type="secondary">Khách hàng: </Text>
+              <Text strong>{getBookingCustomerInfo(completeTarget).full_name}</Text>
+            </div>
             <div style={{ marginBottom: 4 }}>
               <Text type="secondary">Lịch chụp: </Text>
               <Text strong style={{ color: "#BFA16A" }}>
@@ -1010,17 +1024,66 @@ export default function AdminOrders() {
               </Text>
             </div>
             <div style={{ marginBottom: 4 }}>
-              <Text type="secondary">Địa điểm: </Text>
-              <Text strong>{completeTarget?.location || (completeTarget?.shooting_type === "STUDIO" ? "Cao Hiển Studio" : "Ngoại cảnh")}</Text>
+              <Text type="secondary">Mã đơn: </Text>
+              <Text code>#{completeTarget?._id?.slice(-8).toUpperCase()}</Text>
             </div>
-            <div><Text type="secondary">Mã đơn: </Text><Text code>#{completeTarget?._id?.slice(-8).toUpperCase()}</Text></div>
+            <Divider style={{ margin: "10px 0" }} />
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+              <Text type="secondary">Tổng giá trị đơn:</Text>
+              <Text strong>{Number(completeTarget?.total_amount || 0).toLocaleString("vi-VN")}đ</Text>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+              <Text type="secondary">Đã thanh toán (cọc):</Text>
+              <Text strong style={{ color: "#389e0d" }}>{Number(completeTarget?.paid_amount || 0).toLocaleString("vi-VN")}đ</Text>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <Text type="secondary">Còn lại cần tất toán:</Text>
+              <Text strong style={{ color: Number(completeTarget?.remaining_amount || 0) > 0 ? "#cf1322" : "#389e0d", fontSize: 15 }}>
+                {Number(completeTarget?.remaining_amount || 0).toLocaleString("vi-VN")}đ
+              </Text>
+            </div>
           </div>
-          <Space>
-            <Button size="large" onClick={() => { setCompleteModalOpen(false); setCompleteTarget(null); }} disabled={!!updatingId} style={{ minWidth: 120 }}>Hủy</Button>
-            <Button type="primary" size="large" loading={!!updatingId} onClick={handleConfirmComplete} style={{ minWidth: 160, background: "#BFA16A", borderColor: "#BFA16A" }}>
-              Hoàn thành
-            </Button>
-          </Space>
+
+          {Number(completeTarget?.remaining_amount || 0) > 0 ? (
+            <div style={{ marginBottom: 18 }}>
+              <div style={{ marginBottom: 10 }}>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Phương thức nhận phần tất toán</div>
+                <Segmented
+                  block
+                  value={completePaymentMethod}
+                  onChange={setCompletePaymentMethod}
+                  options={[
+                    { label: "💵 Tiền mặt", value: "CASH" },
+                    { label: "🏦 Chuyển khoản", value: "TRANSFER" },
+                  ]}
+                />
+              </div>
+              <div>
+                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 6 }}>Ghi chú đối soát (không bắt buộc)</div>
+                <Input
+                  placeholder="VD: Khách chuyển khoản đủ khi nhận ảnh gốc"
+                  value={completePaymentNote}
+                  onChange={(e) => setCompletePaymentNote(e.target.value)}
+                />
+              </div>
+            </div>
+          ) : (
+            <Alert
+              type="success"
+              showIcon
+              message="Đơn hàng đã thanh toán đủ 100% giá trị."
+              style={{ marginBottom: 18 }}
+            />
+          )}
+
+          <div style={{ textAlign: "center" }}>
+            <Space>
+              <Button size="large" onClick={() => { setCompleteModalOpen(false); setCompleteTarget(null); }} disabled={!!updatingId} style={{ minWidth: 120 }}>Hủy</Button>
+              <Button type="primary" size="large" icon={<CheckCircleOutlined />} loading={!!updatingId} onClick={handleConfirmComplete} style={{ minWidth: 180, background: "#52c41a", borderColor: "#52c41a" }}>
+                Xác nhận hoàn tất
+              </Button>
+            </Space>
+          </div>
         </div>
       </Modal>
 

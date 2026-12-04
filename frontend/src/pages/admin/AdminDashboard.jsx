@@ -32,6 +32,7 @@ import {
 import axios from "axios";
 import dayjs from "dayjs";
 import { useNavigate } from "react-router-dom";
+import { getStatusConfig } from "../../utils/bookingStatus";
 
 const { Title, Text } = Typography;
 
@@ -40,21 +41,6 @@ const API_URL =
   (import.meta.env.DEV
     ? "http://localhost:5000/api"
     : "https://caohienstudio-api.onrender.com/api");
-
-const statusConfig = {
-  REQUESTED: { color: "orange", text: "Đã gửi yêu cầu" },
-  CONTRACT_SENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  WAITING_PAYMENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  PENDING: { color: "gold", text: "Chờ thanh toán" },
-  DEPOSITED: { color: "cyan", text: "Đã đặt cọc" },
-  CONFIRMED: { color: "blue", text: "Đã xác nhận" },
-  IN_PROGRESS: { color: "geekblue", text: "Đang thực hiện" },
-  COMPLETED: { color: "green", text: "Hoàn thành" },
-  CANCELED: { color: "red", text: "Đã hủy" },
-  CANCELLED: { color: "red", text: "Đã hủy" },
-  EXPIRED: { color: "default", text: "Hết hạn" },
-  PAYMENT_FAILED: { color: "volcano", text: "Thanh toán lỗi" },
-};
 
 const formatMoney = (value) => `${Number(value || 0).toLocaleString("vi-VN")}đ`;
 
@@ -150,11 +136,7 @@ const AdminDashboard = () => {
       key: "status",
       width: 145,
       render: (status) => {
-        const config = statusConfig[status] || {
-          color: "default",
-          text: status,
-        };
-
+        const config = getStatusConfig(status);
         return <Tag color={config.color} style={{ borderRadius: 4, fontWeight: 500 }}>{config.text}</Tag>;
       },
     },
@@ -240,14 +222,14 @@ const AdminDashboard = () => {
         <Col xs={24} sm={12} lg={6}>
           <Card bordered={false} style={{ ...cardStyle, background: "linear-gradient(135deg, #ffffff 0%, #FAF7F2 100%)" }} loading={loading}>
             <Statistic
-              title={<span style={{ color: "#8c8c8c", fontSize: 13, textTransform: "uppercase", fontWeight: 600 }}>Đã Nhận Cọc (Thủ Công)</span>}
+              title={<span style={{ color: "#8c8c8c", fontSize: 13, textTransform: "uppercase", fontWeight: 600 }}>Doanh thu thực nhận</span>}
               value={revenue.actualPaidRevenue || 0}
               formatter={formatMoney}
               prefix={<DollarOutlined style={{ color: "#0958d9", marginRight: 8 }} />}
               valueStyle={{ fontWeight: 700, fontSize: 24, color: "#0958d9" }}
             />
             <div style={{ marginTop: 8, fontSize: 13, color: "#595959" }}>
-              <strong style={{ color: "#0958d9" }}>{revenue.successfulPaymentCount || 0}</strong> giao dịch thành công
+              <strong style={{ color: "#0958d9" }}>{revenue.successfulPaymentCount || 0}</strong> giao dịch (cọc & tất toán)
             </div>
           </Card>
         </Col>
@@ -272,7 +254,7 @@ const AdminDashboard = () => {
         Tiến độ đơn hàng
       </Title>
       <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
-        <Col xs={12} sm={8} lg={4.8} style={{ flex: 1 }}>
+        <Col xs={12} sm={12} lg={6}>
           <Card bordered={false} style={{ ...cardStyle, borderLeft: "4px solid #fa8c16" }} loading={loading}>
             <Statistic
               title="Yêu cầu mới"
@@ -283,7 +265,7 @@ const AdminDashboard = () => {
           </Card>
         </Col>
 
-        <Col xs={12} sm={8} lg={4.8} style={{ flex: 1 }}>
+        <Col xs={12} sm={12} lg={6}>
           <Card bordered={false} style={{ ...cardStyle, borderLeft: "4px solid #BFA16A" }} loading={loading}>
             <Statistic
               title="Đã gửi HĐ / Chờ cọc"
@@ -294,32 +276,21 @@ const AdminDashboard = () => {
           </Card>
         </Col>
 
-        <Col xs={12} sm={8} lg={4.8} style={{ flex: 1 }}>
+        <Col xs={12} sm={12} lg={6}>
           <Card bordered={false} style={{ ...cardStyle, borderLeft: "4px solid #1677ff" }} loading={loading}>
             <Statistic
-              title="Đã xác nhận"
+              title="Đã chốt lịch"
               value={cards.confirmedBookings || 0}
-              prefix={<CheckCircleOutlined style={{ color: "#1677ff" }} />}
+              prefix={<CameraOutlined style={{ color: "#1677ff" }} />}
               valueStyle={{ color: "#1677ff", fontWeight: 700 }}
             />
           </Card>
         </Col>
 
-        <Col xs={12} sm={8} lg={4.8} style={{ flex: 1 }}>
-          <Card bordered={false} style={{ ...cardStyle, borderLeft: "4px solid #2f54eb" }} loading={loading}>
-            <Statistic
-              title="Đang thực hiện"
-              value={cards.inProgressBookings || 0}
-              prefix={<CameraOutlined style={{ color: "#2f54eb" }} />}
-              valueStyle={{ color: "#2f54eb", fontWeight: 700 }}
-            />
-          </Card>
-        </Col>
-
-        <Col xs={12} sm={8} lg={4.8} style={{ flex: 1 }}>
+        <Col xs={12} sm={12} lg={6}>
           <Card bordered={false} style={{ ...cardStyle, borderLeft: "4px solid #389e0d" }} loading={loading}>
             <Statistic
-              title="Hoàn thành"
+              title="Hoàn tất"
               value={cards.completedBookings || 0}
               prefix={<CheckCircleOutlined style={{ color: "#389e0d" }} />}
               valueStyle={{ color: "#389e0d", fontWeight: 700 }}
@@ -337,10 +308,7 @@ const AdminDashboard = () => {
             loading={loading}
           >
             {Object.entries(bookingStatus).map(([status, count]) => {
-              const config = statusConfig[status] || {
-                color: "default",
-                text: status,
-              };
+              const config = getStatusConfig(status);
 
               const percent = Math.round(
                 (Number(count || 0) / totalStatusCount) * 100,
@@ -362,7 +330,7 @@ const AdminDashboard = () => {
                     <strong>{count || 0} đơn</strong>
                   </div>
 
-                  <Progress percent={percent} size="small" showInfo={false} strokeColor={config.color === "green" ? "#52c41a" : config.color === "orange" ? "#fa8c16" : config.color === "blue" ? "#1677ff" : "#BFA16A"} />
+                  <Progress percent={percent} size="small" showInfo={false} strokeColor={config.hex} />
                 </div>
               );
             })}

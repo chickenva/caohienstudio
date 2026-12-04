@@ -642,16 +642,6 @@ const OrdersCreate = () => {
             {/* === Card 3: THÔNG TIN LỊCH CHỤP === */}
             <Card
               title="3. Thông tin lịch chụp"
-              extra={
-                <Button
-                  size="small"
-                  icon={<CalendarOutlined />}
-                  onClick={() => setTimetableModalOpen((prev) => !prev)}
-                  style={{ borderColor: "#BFA16A", color: "#8c6d2c", background: "#FAF7F2", fontWeight: 500 }}
-                >
-                  {timetableModalOpen ? "Tắt widget Thời khóa biểu" : "Bật widget Thời khóa biểu"}
-                </Button>
-              }
               style={{ marginBottom: 20, borderRadius: 12, border: "1px solid #efebe4", boxShadow: "0 2px 10px rgba(0,0,0,0.03)" }}
             >
               <Row gutter={16}>

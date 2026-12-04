@@ -24,7 +24,7 @@ const setupCronJobs = () => {
 
       // a. Nhắc khách hàng: lịch chụp là ngày mai
       const tomorrowBookings = await Booking.find({
-        status:     "CONFIRMED",
+        status:     { $in: ["CONFIRMED", "IN_PROGRESS"] },
         start_time: { $gte: tomorrowStart, $lte: tomorrowEnd },
       }).populate("customer_id");
 
@@ -40,7 +40,7 @@ const setupCronJobs = () => {
 
       // b. Nhắc Admin: lịch chụp là hôm nay
       const todayBookings = await Booking.find({
-        status:     "CONFIRMED",
+        status:     { $in: ["CONFIRMED", "IN_PROGRESS"] },
         start_time: { $gte: todayStart, $lte: todayEnd },
       });
 
@@ -55,9 +55,8 @@ const setupCronJobs = () => {
     }
   });
 
-  // NOTE: Đã bỏ cron tự động chuyển CONFIRMED → IN_PROGRESS.
-  // Trạng thái IN_PROGRESS phải do admin bấm thủ công khi buổi chụp thật sự bắt đầu.
-  // Lý do: Studio cần kiểm soát chính xác thời điểm bắt đầu buổi chụp.
+  // Tiến độ buổi chụp (Sắp chụp / Đang diễn ra / Đã chụp) được tính tự động theo start_time & end_time,
+  // không cần cron chuyển trạng thái trung gian.
 
   console.log("[CRON] Đã thiết lập xong các job tự động hóa.");
 };

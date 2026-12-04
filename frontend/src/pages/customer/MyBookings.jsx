@@ -9,52 +9,40 @@ import { EyeOutlined, ReloadOutlined, CalendarOutlined, FileTextOutlined } from 
 import axios from "axios";
 import dayjs from "dayjs";
 import "../../Home.css";
+import {
+  CUSTOMER_STATUS_OPTIONS,
+  getStatusConfig,
+  normalizeBookingStatus,
+  getBookingSchedulePhase,
+} from "../../utils/bookingStatus";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#9a8a78";
 const FONT_SERIF = '"Playfair Display", "Times New Roman", serif';
 
-const STATUS_OPTIONS = [
-  { label: "Tất cả", value: "ALL" },
-  { label: "Đã gửi yêu cầu", value: "REQUESTED" },
-  { label: "Đã gửi HĐ / Chờ cọc", value: "WAITING_PAYMENT" },
-  { label: "Đã xác nhận", value: "CONFIRMED" },
-  { label: "Đang thực hiện", value: "IN_PROGRESS" },
-  { label: "Hoàn thành", value: "COMPLETED" },
-  { label: "Đã hủy", value: "CANCELED" },
-  // Legacy (ẩn trong filter nhưng vẫn hiển thị nếu có dữ liệu cũ)
-];
+const STATUS_OPTIONS = CUSTOMER_STATUS_OPTIONS;
 
 // Định dạng tiền VND trong bảng đơn của khách.
 const formatCurrency = (value) => {
   return `${Number(value || 0).toLocaleString("vi-VN")}đ`;
 };
 
-// Render tag trạng thái đơn theo luồng booking mới và dữ liệu legacy.
-const renderOrderStatus = (status) => {
-  const map = {
-    // Luồng mới
-    REQUESTED: { color: "orange", text: "Đã gửi yêu cầu" },
-    CONTRACT_SENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-    WAITING_PAYMENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-    CONFIRMED: { color: "blue", text: "Đã xác nhận" },
-    IN_PROGRESS: { color: "geekblue", text: "Đang thực hiện" },
-    COMPLETED: { color: "green", text: "Hoàn thành" },
-    CANCELED: { color: "red", text: "Đã hủy" },
-    // Legacy
-    PENDING: { color: "gold", text: "Chờ thanh toán" },
-    DEPOSITED: { color: "cyan", text: "Đã đặt cọc" },
-    // Fallback
-    EXPIRED: { color: "red", text: "Đã hủy" },
-    PAYMENT_FAILED: { color: "red", text: "Đã hủy" },
-  };
-
-  const item = map[status] || { color: "default", text: status || "Không rõ" };
+// Render tag trạng thái đơn theo luồng chuẩn 4+1, kèm nhãn tiến độ thực tế cho đơn CONFIRMED.
+const renderOrderStatus = (status, record = null) => {
+  const item = getStatusConfig(status);
+  const phase = record ? getBookingSchedulePhase(record) : null;
 
   return (
-    <Tag color={item.color} style={{ borderRadius: 0, letterSpacing: "1px" }}>
-      {item.text.toUpperCase()}
-    </Tag>
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4 }}>
+      <Tag color={item.color} style={{ borderRadius: 0, letterSpacing: "1px", margin: 0 }}>
+        {(item.customerText || item.text).toUpperCase()}
+      </Tag>
+      {phase && (
+        <Tag color={phase.color} style={{ borderRadius: 0, fontSize: 11, margin: 0 }}>
+          {phase.customerText}
+        </Tag>
+      )}
+    </div>
   );
 };
 
@@ -104,12 +92,10 @@ const MyBookings = () => {
     }
   };
 
-  // Lọc đơn theo trạng thái đang chọn trên giao diện.
+  // Lọc đơn theo trạng thái đang chọn trên giao diện (tự động gộp trạng thái legacy).
   const filteredBookings = useMemo(() => {
     if (statusFilter === "ALL") return bookings;
-    return bookings.filter((booking) => statusFilter === "WAITING_PAYMENT"
-      ? ["WAITING_PAYMENT", "CONTRACT_SENT"].includes(booking.status)
-      : booking.status === statusFilter);
+    return bookings.filter((booking) => normalizeBookingStatus(booking.status) === statusFilter);
   }, [bookings, statusFilter]);
 
   const columns = [
@@ -132,26 +118,40 @@ const MyBookings = () => {
     {
       title: "GÓI DỊCH VỤ",
       key: "services",
-      render: (_, record) => (
-        <div>
-          <span style={{ fontWeight: 600, color: PRIMARY_COLOR }}>
-            {record.service_id?.name || "Dịch vụ"}
-          </span>
-          {record.extra_service_ids && record.extra_service_ids.length > 0 && (
-            <div style={{ fontSize: "12px", color: "#666", marginTop: "4px" }}>
-              + {record.extra_service_ids.map(s => s.name).join(", ")}
-            </div>
-          )}
-        </div>
-      ),
+      render: (_, record) => {
+        const mainNames = record.original_service_ids?.length
+          ? record.original_service_ids.map((s) => (typeof s === "object" ? s?.name : null)).filter(Boolean)
+          : [];
+        const mains = mainNames.length > 0 ? mainNames : [record.service_id?.name || "Dịch vụ"];
+        const mainIds = (record.original_service_ids || []).map((s) => (typeof s === "object" ? s?._id : s));
+        if (record.service_id?._id) mainIds.push(record.service_id._id);
+        const addons = (record.extra_service_ids || [])
+          .filter((s) => !mainIds.includes(typeof s === "object" ? s?._id : s))
+          .map((s) => (typeof s === "object" ? s?.name : null))
+          .filter(Boolean);
+        return (
+          <div>
+            {mains.map((name, i) => (
+              <div key={i} style={{ fontWeight: 600, color: PRIMARY_COLOR }}>
+                {name}
+              </div>
+            ))}
+            {addons.map((name, i) => (
+              <div key={i} style={{ fontSize: "12px", color: "#666", marginTop: i === 0 ? 4 : 2 }}>
+                + {name}
+              </div>
+            ))}
+          </div>
+        );
+      },
     },
     {
       title: "TRẠNG THÁI",
       key: "status",
       render: (_, record) => (
         <div>
-          {renderOrderStatus(record.status)}
-          {["CONTRACT_SENT", "WAITING_PAYMENT"].includes(record.status) && (
+          {renderOrderStatus(record.status, record)}
+          {normalizeBookingStatus(record.status) === "WAITING_PAYMENT" && (
             <div style={{ fontSize: 11, color: "#d46b08", marginTop: 4 }}>
               ⏳ Vui lòng thanh toán cọc để giữ lịch
             </div>
@@ -195,10 +195,10 @@ const MyBookings = () => {
   ];
 
   const total = bookings.length;
-  const requested = bookings.filter((item) => item.status === "REQUESTED").length;
-  const waitingPayment = bookings.filter((item) => ["WAITING_PAYMENT", "CONTRACT_SENT"].includes(item.status)).length;
-  const confirmed = bookings.filter((item) => item.status === "CONFIRMED").length;
-  const completed = bookings.filter((item) => item.status === "COMPLETED").length;
+  const requested = bookings.filter((item) => normalizeBookingStatus(item.status) === "REQUESTED").length;
+  const waitingPayment = bookings.filter((item) => normalizeBookingStatus(item.status) === "WAITING_PAYMENT").length;
+  const confirmed = bookings.filter((item) => normalizeBookingStatus(item.status) === "CONFIRMED").length;
+  const completed = bookings.filter((item) => normalizeBookingStatus(item.status) === "COMPLETED").length;
 
   return (
     <div style={{ maxWidth: "1250px", margin: "80px auto 40px", padding: "0 20px" }}>
@@ -259,14 +259,14 @@ const MyBookings = () => {
 
         <Col xs={12} md={6}>
           <Card size="small">
-            <div style={{ color: "#888" }}>Đã xác nhận</div>
+            <div style={{ color: "#888" }}>Đã chốt lịch</div>
             <strong style={{ fontSize: 24, color: "#1677ff" }}>{confirmed}</strong>
           </Card>
         </Col>
 
         <Col xs={12} md={6}>
           <Card size="small">
-            <div style={{ color: "#888" }}>Hoàn thành</div>
+            <div style={{ color: "#888" }}>Hoàn tất</div>
             <strong style={{ fontSize: 24, color: "#52c41a" }}>{completed}</strong>
           </Card>
         </Col>

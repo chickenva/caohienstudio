@@ -23,10 +23,10 @@ const getStatusText = (status) => {
     CONTRACT_SENT: "Đã gửi HĐ / Chờ cọc",
     WAITING_PAYMENT: "Đã gửi HĐ / Chờ cọc",
     PENDING: "Chờ thanh toán",
-    DEPOSITED: "Đã đặt cọc",
-    CONFIRMED: "Đã xác nhận",
-    IN_PROGRESS: "Đang thực hiện (Đang chụp)",
-    COMPLETED: "Đã hoàn thành",
+    DEPOSITED: "Đã chốt lịch",
+    CONFIRMED: "Đã chốt lịch",
+    IN_PROGRESS: "Đã chốt lịch",
+    COMPLETED: "Hoàn tất",
     CANCELED: "Đã hủy",
   };
   return statusMap[status] || status;
@@ -322,7 +322,7 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
   try {
     if (!customer?.email) return;
 
-    if (!["CONFIRMED", "CANCELED"].includes(booking.status)) {
+    if (!["CONFIRMED", "COMPLETED", "CANCELED"].includes(booking.status)) {
       return;
     }
 
@@ -331,8 +331,16 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
     let extraNote = "";
 
     if (booking.status === "CONFIRMED") {
-      statusMessage = "Đơn đặt lịch của bạn đã được Studio xác nhận! Vui lòng chuẩn bị cho buổi chụp sắp tới.";
-      statusColor = "#52c41a"; // green
+      statusMessage = "Đơn đặt lịch của bạn đã được Studio chốt lịch chính thức! Vui lòng chuẩn bị cho buổi chụp sắp tới.";
+      statusColor = "#1677ff";
+    } else if (booking.status === "COMPLETED") {
+      statusMessage = "Đơn đặt lịch của bạn đã được hoàn tất và tất toán thành công. Cảm ơn bạn đã tin tưởng đồng hành cùng Cao Hiển Studio!";
+      statusColor = "#52c41a";
+      extraNote = `
+        <div style="background-color: #f6ffed; border-left: 4px solid #52c41a; padding: 15px; margin-top: 25px; border-radius: 4px;">
+          <p style="margin: 0; font-size: 14px; color: #237804;">Nếu cần hỗ trợ thêm về sản phẩm ảnh hoặc đặt lịch cho những dịp đặc biệt sắp tới, hãy liên hệ Cao Hiển Studio bất cứ lúc nào nhé!</p>
+        </div>
+      `;
     } else if (booking.status === "CANCELED") {
       statusMessage = "Rất tiếc, đơn đặt lịch của bạn đã bị hủy.";
       statusColor = "#ff4d4f"; // red
@@ -439,10 +447,9 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
         { label: "Địa điểm", value: booking.location }
       ])}
 
-      <div style="background-color: #fff1f0; border-left: 4px solid #f5222d; padding: 15px; margin-top: 25px; border-radius: 4px;">
-        <p style="margin: 0 0 5px 0; font-size: 14px; color: #a8071a; font-weight: bold;">Lưu ý quan trọng:</p>
-        <p style="margin: 0 0 5px 0; font-size: 14px; color: #a8071a;">Vui lòng đăng nhập hệ thống và chuyển trạng thái đơn hàng sang "Đang thực hiện" (IN_PROGRESS) khi bắt đầu làm việc.</p>
-        <p style="margin: 0; font-size: 13px; color: #cf1322;">(Trạng thái IN_PROGRESS cần được admin cập nhật thủ công khi buổi chụp bắt đầu).</p>
+      <div style="background-color: #fffbe6; border-left: 4px solid #BFA16A; padding: 15px; margin-top: 25px; border-radius: 4px;">
+        <p style="margin: 0 0 5px 0; font-size: 14px; color: #876800; font-weight: bold;">Lưu ý điều phối:</p>
+        <p style="margin: 0; font-size: 14px; color: #876800;">Vui lòng kiểm tra Thời khóa biểu để chuẩn bị thiết bị/ekip đúng giờ. Sau khi hoàn tất buổi chụp và tất toán công nợ, Admin xác nhận <strong>Hoàn tất</strong> trên trang Quản lý đơn.</p>
       </div>
     `;
 

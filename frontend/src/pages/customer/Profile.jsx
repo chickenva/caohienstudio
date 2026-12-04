@@ -1,29 +1,42 @@
 /**
  * Profile.jsx
- * Trang hồ sơ cá nhân khách hàng: xem/sửa thông tin.
+ * Trang hồ sơ cá nhân khách hàng: xem/sửa thông tin và đổi mật khẩu.
+ * Định dạng đồng bộ với trang Tài khoản Admin (Banner thông tin phía trên, 2 form nằm ngang).
  */
 import React, { useState, useEffect } from "react";
-import { Form, Input, Button, Modal, message } from "antd";
+import {
+  Card,
+  Form,
+  Input,
+  Button,
+  Row,
+  Col,
+  Avatar,
+  Modal,
+  message,
+  Typography,
+  Tag,
+} from "antd";
 import {
   SaveOutlined,
-  SafetyOutlined,
   LockOutlined,
   MailOutlined,
   PhoneOutlined,
   UserOutlined,
+  ReloadOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
 import "../../Home.css";
 
-const PRIMARY_COLOR = "#9a8a78";
-const FONT_SERIF = '"Playfair Display", "Times New Roman", serif';
+const { Title } = Typography;
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 
-// Trang khách hàng xem và cập nhật thông tin cá nhân có xác thực OTP.
 const Profile = () => {
   const [formInfo] = Form.useForm();
   const [formPass] = Form.useForm();
+
   const [loading, setLoading] = useState(false);
+  const [fetching, setFetching] = useState(false);
   const [isOtpModalVisible, setIsOtpModalVisible] = useState(false);
   const [pendingData, setPendingData] = useState(null);
   const [originalData, setOriginalData] = useState({});
@@ -31,33 +44,53 @@ const Profile = () => {
   const [isInfoChanged, setIsInfoChanged] = useState(false);
   const [isPassFilled, setIsPassFilled] = useState(false);
 
+  const [user, setUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem("user")) || {};
+    } catch {
+      return {};
+    }
+  });
+
   const nameRegex =
     /^[a-zA-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠàáâãèéêìíòóôõùúăđĩũơƯĂẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼỀỀỂẾưăạảấầẩẫậắằẳẵặẹẻẽềềểếỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪễệỉịọỏốồổỗộớờởỡợụủứừỮỰỲỴÝỶỸửữựỳỵỷỹ\s]+$/;
   const phoneRegex = /^0[0-9]{9,10}$/;
   const passRegex =
-    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>\.]).{8,16}$/;
+    /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>.]).{8,16}$/;
 
   useEffect(() => {
     fetchUserData();
   }, []);
 
   const fetchUserData = async () => {
+    setFetching(true);
     try {
       const token = localStorage.getItem("token");
       const res = await axios.get(`${API_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
+      const currentUser = res.data.user || res.data;
       const userData = {
-        fullName: res.data.full_name,
-        phone: res.data.phone,
-        email: res.data.email,
+        fullName: currentUser.full_name || currentUser.fullName || currentUser.name || "",
+        phone: currentUser.phone || "",
+        email: currentUser.email || "",
       };
 
       formInfo.setFieldsValue(userData);
       setOriginalData(userData);
+
+      const normalizedUser = {
+        ...user,
+        ...currentUser,
+        full_name: userData.fullName,
+      };
+      setUser(normalizedUser);
+      localStorage.setItem("user", JSON.stringify(normalizedUser));
     } catch (err) {
       message.error("Không thể tải thông tin tài khoản");
+    } finally {
+      setFetching(false);
     }
   };
 
@@ -97,18 +130,22 @@ const Profile = () => {
         },
       );
 
-      localStorage.setItem(
-        "user",
-        JSON.stringify({
-          ...res.data.user,
-          name: res.data.user.full_name,
-        }),
-      );
+      const updatedUser = {
+        ...user,
+        ...res.data.user,
+        full_name: res.data.user?.full_name || values.full_name || user.full_name,
+        name: res.data.user?.full_name || values.full_name || user.name,
+        phone: res.data.user?.phone || values.phone || user.phone,
+        email: res.data.user?.email || values.email || user.email,
+      };
+
+      localStorage.setItem("user", JSON.stringify(updatedUser));
+      setUser(updatedUser);
 
       setOriginalData({
-        fullName: res.data.user.full_name,
-        phone: res.data.user.phone,
-        email: res.data.user.email,
+        fullName: updatedUser.full_name,
+        phone: updatedUser.phone,
+        email: updatedUser.email,
       });
       message.success("Cập nhật thông tin thành công!");
       setIsInfoChanged(false);
@@ -143,15 +180,16 @@ const Profile = () => {
       });
   };
 
-  const handleVerifyAndSave = async (otpValue) => {
+  const handleVerifyAndSave = async (formValues) => {
     setLoading(true);
     try {
       const token = localStorage.getItem("token");
       const emailCurrent = originalData.email;
+      const otpCode = typeof formValues === "object" ? formValues.otp : formValues;
 
       await axios.post(
         `${API_URL}/auth/verify-update-otp`,
-        { email: pendingData.email || emailCurrent, otp: otpValue },
+        { email: pendingData.email || emailCurrent, otp: otpCode },
         { headers: { Authorization: `Bearer ${token}` } },
       );
 
@@ -161,17 +199,23 @@ const Profile = () => {
           pendingData,
           { headers: { Authorization: `Bearer ${token}` } },
         );
-        localStorage.setItem(
-          "user",
-          JSON.stringify({
-            ...res.data.user,
-            name: res.data.user.full_name,
-          }),
-        );
+
+        const updatedUser = {
+          ...user,
+          ...res.data.user,
+          full_name: res.data.user?.full_name || pendingData.full_name || user.full_name,
+          name: res.data.user?.full_name || pendingData.full_name || user.name,
+          phone: res.data.user?.phone || pendingData.phone || user.phone,
+          email: res.data.user?.email || pendingData.email || user.email,
+        };
+
+        localStorage.setItem("user", JSON.stringify(updatedUser));
+        setUser(updatedUser);
+
         setOriginalData({
-          fullName: res.data.user.full_name,
-          phone: res.data.user.phone,
-          email: res.data.user.email,
+          fullName: updatedUser.full_name,
+          phone: updatedUser.phone,
+          email: updatedUser.email,
         });
         message.success("Cập nhật thông tin thành công!");
         setIsInfoChanged(false);
@@ -194,26 +238,27 @@ const Profile = () => {
   };
 
   return (
-    <div style={{ maxWidth: "800px", margin: "80px auto 40px", padding: "0 40px" }}>
-      <div style={{ textAlign: "center", marginBottom: "48px" }}>
-        <span style={{ color: "#BFA16A", letterSpacing: "3px", fontSize: "11px", fontWeight: "600", textTransform: "uppercase", display: "block", marginBottom: "15px" }}>
+    <div style={{ maxWidth: "1200px", margin: "70px auto 40px", padding: "0 24px" }}>
+      {/* Tiêu đề trang Luxury */}
+      <div style={{ textAlign: "center", marginBottom: "36px" }}>
+        <span style={{ color: "#BFA16A", letterSpacing: "3px", fontSize: "11px", fontWeight: "600", textTransform: "uppercase", display: "block", marginBottom: "12px" }}>
           MY ACCOUNT
         </span>
         <h1
           className="font-serif-luxury"
           style={{
             color: "#1F1F1F",
-            fontSize: "clamp(28px, 4vw, 42px)",
+            fontSize: "clamp(26px, 3.5vw, 38px)",
             fontWeight: 300,
             lineHeight: 1.2,
-            margin: "0 0 16px 0",
+            margin: "0 0 14px 0",
             letterSpacing: "-0.5px",
           }}
         >
           Quản lý{" "}
           <span className="text-gold" style={{ fontStyle: "italic", fontWeight: 400 }}>Tài Khoản</span>
         </h1>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, margin: "0 auto 20px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, margin: "0 auto 16px" }}>
           <div style={{ width: 40, height: 1, background: "#BFA16A" }} />
           <div style={{ width: 6, height: 6, background: "#BFA16A", transform: "rotate(45deg)" }} />
           <div style={{ width: 40, height: 1, background: "#BFA16A" }} />
@@ -223,162 +268,234 @@ const Profile = () => {
         </p>
       </div>
 
-      {/* 1. THÔNG TIN CÁ NHÂN */}
-      <div
-        style={{
-          background: "#fff",
-          padding: "40px",
-          border: "1px solid #eee",
-          marginBottom: "30px",
-        }}
-      >
-        <h3
-          style={{
-            fontFamily: FONT_SERIF,
-            fontSize: "20px",
-            marginBottom: "25px",
-            color: PRIMARY_COLOR,
-          }}
-        >
-          1. Thông tin cá nhân
-        </h3>
-        <Form
-          form={formInfo}
-          layout="vertical"
-          onFinish={(v) => handleRequestOtp(v, "INFO")}
-          onValuesChange={() => setIsInfoChanged(true)}
-          requiredMark={false}
-        >
-          <Form.Item
-            label="HỌ VÀ TÊN"
-            name="fullName"
-            rules={[{ pattern: nameRegex, message: "Tên không hợp lệ!" }]}
-          >
-            <Input
-              prefix={<UserOutlined />}
-              style={{ borderRadius: 0, padding: "10px" }}
-            />
-          </Form.Item>
-          <Form.Item
-            label="SỐ ĐIỆN THOẠI"
-            name="phone"
-            rules={[{ pattern: phoneRegex, message: "SĐT không hợp lệ!" }]}
-          >
-            <Input
-              prefix={<PhoneOutlined />}
-              style={{ borderRadius: 0, padding: "10px" }}
-            />
-          </Form.Item>
-          <Form.Item
-            label="EMAIL"
-            name="email"
-            rules={[{ type: "email", message: "Email không hợp lệ!" }]}
-          >
-            <Input
-              prefix={<MailOutlined />}
-              style={{ borderRadius: 0, padding: "10px" }}
-            />
-          </Form.Item>
-          <Button
-            type="primary"
-            htmlType="submit"
-            disabled={!isInfoChanged}
+      <Row gutter={[24, 24]}>
+        {/* Banner tóm tắt thông tin tài khoản (ngang, tương tự AdminProfile) */}
+        <Col xs={24}>
+          <Card
+            bordered={false}
             style={{
-              background: isInfoChanged ? PRIMARY_COLOR : "#d9d9d9",
-              border: "none",
-              borderRadius: 0,
-              height: "45px",
-              padding: "0 30px",
+              borderRadius: 12,
+              border: "1px solid #efebe4",
+              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+              background: "#ffffff",
             }}
           >
-            LƯU THÔNG TIN <SaveOutlined />
-          </Button>
-        </Form>
-      </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 24, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 24, flexWrap: "wrap", flex: 1 }}>
+                <Avatar
+                  size={88}
+                  src={user.avatar || user.portfolio?.avatar}
+                  icon={<UserOutlined />}
+                  style={{ backgroundColor: "#BFA16A", flexShrink: 0 }}
+                />
+                <div style={{ minWidth: 200 }}>
+                  <Title level={4} style={{ marginBottom: 6, fontWeight: 700 }}>
+                    {user.full_name || user.fullName || user.name || "Khách hàng"}
+                  </Title>
+                  <Tag color="gold" style={{ borderRadius: 4, fontWeight: 600, padding: "2px 10px", marginRight: 0 }}>
+                    {user.role === "ADMIN" ? "QUẢN TRỊ VIÊN" : "KHÁCH HÀNG"}
+                  </Tag>
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 10, color: "#595959" }}>
+                  <span>
+                    <MailOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
+                    {user.email || "Chưa có email"}
+                  </span>
+                  <span>
+                    <PhoneOutlined style={{ marginRight: 8, color: "#BFA16A" }} />
+                    {user.phone || "Chưa cập nhật số điện thoại"}
+                  </span>
+                </div>
+              </div>
 
-      {/* 2. ĐỔI MẬT KHẨU */}
-      <div
-        style={{
-          background: "#fff",
-          padding: "40px",
-          border: "1px solid #eee",
-        }}
-      >
-        <h3
-          style={{
-            fontFamily: FONT_SERIF,
-            fontSize: "20px",
-            marginBottom: "25px",
-            color: PRIMARY_COLOR,
-          }}
-        >
-          2. Bảo mật
-        </h3>
-        <Form
-          form={formPass}
-          layout="vertical"
-          onFinish={(v) => handleRequestOtp(v, "PASSWORD")}
-          onValuesChange={(changed, all) =>
-            setIsPassFilled(!!all.newPassword && !!all.confirmPassword)
-          }
-          requiredMark={false}
-        >
-          <Form.Item
-            label="MẬT KHẨU MỚI"
-            name="newPassword"
-            extra={
-              <span style={{ fontSize: "10px", color: "#999" }}>
-                8-16 ký tự, có chữ hoa, thường, số, ký tự đặc biệt.
-              </span>
-            }
-            rules={[
-              { required: true, message: "Nhập mật khẩu mới!" },
-              { pattern: passRegex, message: "Mật khẩu chưa đủ mạnh!" },
-            ]}
-          >
-            <Input.Password
-              prefix={<LockOutlined />}
-              style={{ borderRadius: 0, padding: "10px" }}
-            />
-          </Form.Item>
-          <Form.Item
-            label="XÁC NHẬN MẬT KHẨU"
-            name="confirmPassword"
-            dependencies={["newPassword"]}
-            rules={[
-              { required: true, message: "Xác nhận lại mật khẩu!" },
-              ({ getFieldValue }) => ({
-                validator(_, value) {
-                  return !value || getFieldValue("newPassword") === value
-                    ? Promise.resolve()
-                    : Promise.reject(new Error("Mật khẩu không khớp!"));
-                },
-              }),
-            ]}
-          >
-            <Input.Password style={{ borderRadius: 0, padding: "10px" }} />
-          </Form.Item>
-          <Button
-            htmlType="submit"
-            disabled={!isPassFilled}
+              <Button
+                icon={<ReloadOutlined />}
+                onClick={fetchUserData}
+                loading={fetching}
+                style={{ borderRadius: 8 }}
+              >
+                Làm mới
+              </Button>
+            </div>
+          </Card>
+        </Col>
+
+        {/* Form 1: Cập nhật thông tin cá nhân */}
+        <Col xs={24} lg={12}>
+          <Card
+            title={<span style={{ fontWeight: 700 }}>Cập nhật thông tin</span>}
+            bordered={false}
             style={{
-              borderColor: isPassFilled ? PRIMARY_COLOR : "#d9d9d9",
-              color: isPassFilled ? PRIMARY_COLOR : "#d9d9d9",
-              borderRadius: 0,
-              height: "45px",
-              padding: "0 30px",
+              height: "100%",
+              borderRadius: 12,
+              border: "1px solid #efebe4",
+              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
             }}
           >
-            XÁC NHẬN ĐỔI MẬT KHẨU <SafetyOutlined />
-          </Button>
-        </Form>
-      </div>
+            <Form
+              form={formInfo}
+              layout="vertical"
+              onFinish={(v) => handleRequestOtp(v, "INFO")}
+              onValuesChange={() => setIsInfoChanged(true)}
+            >
+              <Form.Item
+                label="Họ và tên"
+                name="fullName"
+                rules={[
+                  { required: true, message: "Vui lòng nhập họ và tên" },
+                  { pattern: nameRegex, message: "Họ và tên không hợp lệ!" },
+                ]}
+              >
+                <Input
+                  prefix={<UserOutlined />}
+                  placeholder="Nhập họ và tên"
+                  size="large"
+                  style={{ borderRadius: 8 }}
+                />
+              </Form.Item>
 
-      {/* MODAL OTP */}
+              <Form.Item
+                label="Số điện thoại"
+                name="phone"
+                rules={[
+                  { required: true, message: "Vui lòng nhập số điện thoại" },
+                  { pattern: phoneRegex, message: "Số điện thoại không hợp lệ!" },
+                ]}
+              >
+                <Input
+                  prefix={<PhoneOutlined />}
+                  placeholder="Nhập số điện thoại"
+                  size="large"
+                  style={{ borderRadius: 8 }}
+                />
+              </Form.Item>
+
+              <Form.Item
+                label="Email"
+                name="email"
+                rules={[
+                  { required: true, message: "Vui lòng nhập email" },
+                  { type: "email", message: "Email không hợp lệ!" },
+                ]}
+              >
+                <Input
+                  prefix={<MailOutlined />}
+                  placeholder="Nhập email"
+                  size="large"
+                  style={{ borderRadius: 8 }}
+                />
+              </Form.Item>
+
+              <Button
+                type="primary"
+                htmlType="submit"
+                icon={<SaveOutlined />}
+                loading={loading}
+                disabled={!isInfoChanged}
+                style={{
+                  background: isInfoChanged ? "#BFA16A" : "#d9d9d9",
+                  borderColor: isInfoChanged ? "#BFA16A" : "#d9d9d9",
+                  borderRadius: 8,
+                  height: 40,
+                  padding: "0 24px",
+                  fontWeight: 600,
+                }}
+              >
+                Lưu thông tin
+              </Button>
+            </Form>
+          </Card>
+        </Col>
+
+        {/* Form 2: Đổi mật khẩu */}
+        <Col xs={24} lg={12}>
+          <Card
+            title={<span style={{ fontWeight: 700 }}>Đổi mật khẩu</span>}
+            bordered={false}
+            style={{
+              height: "100%",
+              borderRadius: 12,
+              border: "1px solid #efebe4",
+              boxShadow: "0 2px 10px rgba(0,0,0,0.03)",
+            }}
+          >
+            <Form
+              form={formPass}
+              layout="vertical"
+              onFinish={(v) => handleRequestOtp(v, "PASSWORD")}
+              onValuesChange={(changed, all) =>
+                setIsPassFilled(!!all.newPassword && !!all.confirmPassword)
+              }
+            >
+              <Form.Item
+                label="Mật khẩu mới"
+                name="newPassword"
+                extra={
+                  <span style={{ fontSize: "11px", color: "#8c8c8c" }}>
+                    8-16 ký tự, có chữ hoa, thường, số, ký tự đặc biệt.
+                  </span>
+                }
+                rules={[
+                  { required: true, message: "Nhập mật khẩu mới!" },
+                  { pattern: passRegex, message: "Mật khẩu chưa đủ mạnh!" },
+                ]}
+              >
+                <Input.Password
+                  prefix={<LockOutlined />}
+                  placeholder="Nhập mật khẩu mới"
+                  size="large"
+                  style={{ borderRadius: 8 }}
+                />
+              </Form.Item>
+
+              <Form.Item
+                label="Xác nhận mật khẩu mới"
+                name="confirmPassword"
+                dependencies={["newPassword"]}
+                rules={[
+                  { required: true, message: "Xác nhận lại mật khẩu!" },
+                  ({ getFieldValue }) => ({
+                    validator(_, value) {
+                      return !value || getFieldValue("newPassword") === value
+                        ? Promise.resolve()
+                        : Promise.reject(new Error("Mật khẩu không khớp!"));
+                    },
+                  }),
+                ]}
+              >
+                <Input.Password
+                  prefix={<LockOutlined />}
+                  placeholder="Nhập lại mật khẩu mới"
+                  size="large"
+                  style={{ borderRadius: 8 }}
+                />
+              </Form.Item>
+
+              <Button
+                type="primary"
+                htmlType="submit"
+                icon={<LockOutlined />}
+                loading={loading}
+                disabled={!isPassFilled}
+                style={{
+                  background: isPassFilled ? "#BFA16A" : "#d9d9d9",
+                  borderColor: isPassFilled ? "#BFA16A" : "#d9d9d9",
+                  borderRadius: 8,
+                  height: 40,
+                  padding: "0 24px",
+                  fontWeight: 600,
+                }}
+              >
+                Xác nhận đổi mật khẩu
+              </Button>
+            </Form>
+          </Card>
+        </Col>
+      </Row>
+
+      {/* Modal xác thực OTP */}
       <Modal
-        title={
-          <span style={{ fontFamily: FONT_SERIF }}>Xác thực thay đổi</span>
-        }
+        title={<span style={{ fontWeight: 700 }}>Xác thực thay đổi</span>}
         open={isOtpModalVisible}
         footer={null}
         centered
@@ -387,7 +504,12 @@ const Profile = () => {
         destroyOnClose
       >
         <div style={{ textAlign: "center", padding: "10px 0" }}>
-          <p style={{ marginBottom: 20 }}>Nhập mã OTP vừa được gửi vào email của bạn để xác nhận.<br /><span style={{ fontSize: "12px", color: "#888", fontStyle: "italic" }}>* Vui lòng kiểm tra hộp thư Rác (Spam) nếu không nhận được email.</span></p>
+          <p style={{ marginBottom: 20, color: "#595959" }}>
+            Nhập mã OTP vừa được gửi vào email của bạn để xác nhận.<br />
+            <span style={{ fontSize: "12px", color: "#8c8c8c", fontStyle: "italic" }}>
+              * Vui lòng kiểm tra hộp thư Rác (Spam) nếu không nhận được email.
+            </span>
+          </p>
           <Form onFinish={handleVerifyAndSave}>
             <Form.Item
               name="otp"
@@ -400,7 +522,7 @@ const Profile = () => {
                   textAlign: "center",
                   fontSize: "24px",
                   letterSpacing: "10px",
-                  borderRadius: 0,
+                  borderRadius: 8,
                   height: "50px",
                 }}
               />
@@ -411,10 +533,11 @@ const Profile = () => {
               loading={loading}
               block
               style={{
-                background: PRIMARY_COLOR,
-                border: "none",
-                height: "45px",
-                borderRadius: 0,
+                background: "#BFA16A",
+                borderColor: "#BFA16A",
+                height: "42px",
+                borderRadius: 8,
+                fontWeight: 600,
               }}
             >
               XÁC NHẬN

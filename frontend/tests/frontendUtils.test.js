@@ -1,0 +1,118 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import dayjs from "dayjs";
+import {
+  normalizeBookingStatus,
+  getStatusConfig,
+  getBookingSchedulePhase,
+  ADMIN_STATUS_OPTIONS,
+  CUSTOMER_STATUS_OPTIONS,
+} from "../src/utils/bookingStatus.js";
+import {
+  TRAVEL_SURCHARGE_BANDS,
+  FORECAST_LOCATIONS,
+  DEFAULT_STUDIO_LOCATION,
+  getBandForDistance,
+  getLocationTierInfo,
+  getReferenceTravelEstimate,
+} from "../src/utils/shootingLocations.js";
+import { convertSolar2Lunar, getLunarInfo } from "../src/utils/lunarSolar.js";
+
+test("bookingStatus: chuẩn hóa trạng thái 4+1 và tương thích ngược toàn bộ trạng thái legacy", () => {
+  assert.equal(normalizeBookingStatus("REQUESTED"), "REQUESTED");
+  assert.equal(normalizeBookingStatus("WAITING_PAYMENT"), "WAITING_PAYMENT");
+  assert.equal(normalizeBookingStatus("CONTRACT_SENT"), "WAITING_PAYMENT");
+  assert.equal(normalizeBookingStatus("PENDING"), "WAITING_PAYMENT");
+  assert.equal(normalizeBookingStatus("CONFIRMED"), "CONFIRMED");
+  assert.equal(normalizeBookingStatus("IN_PROGRESS"), "CONFIRMED");
+  assert.equal(normalizeBookingStatus("DEPOSITED"), "CONFIRMED");
+  assert.equal(normalizeBookingStatus("COMPLETED"), "COMPLETED");
+  assert.equal(normalizeBookingStatus("CANCELED"), "CANCELED");
+  assert.equal(normalizeBookingStatus("EXPIRED"), "CANCELED");
+  assert.equal(normalizeBookingStatus("PAYMENT_FAILED"), "CANCELED");
+  assert.equal(normalizeBookingStatus(""), "REQUESTED");
+
+  assert.equal(getStatusConfig("CONFIRMED").text, "Đã chốt lịch");
+  assert.equal(getStatusConfig("IN_PROGRESS").text, "Đã chốt lịch");
+  assert.equal(ADMIN_STATUS_OPTIONS.some((o) => o.value === "IN_PROGRESS"), false);
+  assert.equal(CUSTOMER_STATUS_OPTIONS.some((o) => o.value === "IN_PROGRESS"), false);
+});
+
+test("bookingStatus: tính tiến độ thời gian thực (Derived State) cho đơn CONFIRMED", () => {
+  const now = Date.now();
+  const h = 3600 * 1000;
+
+  assert.equal(
+    getBookingSchedulePhase({ status: "CONFIRMED", start_time: new Date(now + h), end_time: new Date(now + 4 * h) })?.key,
+    "UPCOMING",
+  );
+  assert.equal(
+    getBookingSchedulePhase({ status: "CONFIRMED", start_time: new Date(now - h), end_time: new Date(now + h) })?.key,
+    "SHOOTING",
+  );
+  assert.equal(
+    getBookingSchedulePhase({ status: "CONFIRMED", start_time: new Date(now - 5 * h), end_time: new Date(now - h) })?.key,
+    "AWAITING_SETTLEMENT",
+  );
+  assert.equal(
+    getBookingSchedulePhase({ status: "COMPLETED", start_time: new Date(now - h), end_time: new Date(now + h) }),
+    null,
+  );
+  assert.equal(getBookingSchedulePhase({ status: "CONFIRMED" }), null);
+});
+
+test("shootingLocations: kiểm tra biên 7 bậc phụ thu và 20 điểm đến chuẩn từ Bến Tre", () => {
+  assert.equal(TRAVEL_SURCHARGE_BANDS.length, 7);
+  assert.equal(FORECAST_LOCATIONS.length, 20);
+  assert.equal(DEFAULT_STUDIO_LOCATION.id, "ben-tre");
+
+  assert.equal(getBandForDistance(0).surchargeAmount, 0);
+  assert.equal(getBandForDistance(30).surchargeAmount, 0);
+  assert.equal(getBandForDistance(30.1).surchargeAmount, 300000);
+  assert.equal(getBandForDistance(70).surchargeAmount, 300000);
+  assert.equal(getBandForDistance(71).surchargeAmount, 500000);
+  assert.equal(getBandForDistance(100).surchargeAmount, 500000);
+  assert.equal(getBandForDistance(101).surchargeAmount, 800000);
+  assert.equal(getBandForDistance(150).surchargeAmount, 800000);
+  assert.equal(getBandForDistance(151).surchargeAmount, 1200000);
+  assert.equal(getBandForDistance(200).surchargeAmount, 1200000);
+  assert.equal(getBandForDistance(201).surchargeAmount, 1500000);
+  assert.equal(getBandForDistance(250).surchargeAmount, 1500000);
+  assert.equal(getBandForDistance(251).requiresQuote, true);
+  assert.equal(getBandForDistance("abc"), null);
+
+  const hcm = getLocationTierInfo("TP.HCM");
+  assert.equal(hcm.id, "ho-chi-minh");
+  assert.equal(getReferenceTravelEstimate(hcm).surchargeAmount, 500000);
+
+  const dalat = getLocationTierInfo("Đà Lạt") || FORECAST_LOCATIONS.find((d) => d.id === "lam-dong-da-lat");
+  assert.equal(getReferenceTravelEstimate(dalat).requiresQuote, true);
+});
+
+test("lunarSolar: quy đổi Dương lịch -> Âm lịch Việt Nam và nhận diện lễ truyền thống", () => {
+  // 17/02/2026 là Mùng 1 Tết Nguyên Đán Bính Ngọ (1/1/2026 ÂL)
+  const tet2026 = convertSolar2Lunar(17, 2, 2026);
+  assert.equal(tet2026.day, 1);
+  assert.equal(tet2026.month, 1);
+  assert.equal(tet2026.year, 2026);
+
+  // 16/02/2026 vẫn thuộc tháng Chạp năm Ất Tỵ 2025 (29/12/2025 ÂL)
+  const tatNien2025 = convertSolar2Lunar(16, 2, 2026);
+  assert.equal(tatNien2025.month, 12);
+  assert.equal(tatNien2025.year, 2025);
+
+  // 25/09/2026 là Tết Trung Thu (15/8/2026 ÂL)
+  const trungThu2026 = getLunarInfo(dayjs("2026-09-25"));
+  assert.equal(trungThu2026.isFullMoon, true);
+  assert.equal(trungThu2026.holidayName, "Tết Trung Thu (Rằm tháng 8)");
+  assert.equal(trungThu2026.year, 2026);
+
+  const lunarInfo = getLunarInfo(dayjs("2026-02-17"));
+  assert.equal(lunarInfo.isFirstDayOfMonth, true);
+  assert.equal(lunarInfo.holidayName, "Mùng 1 Tết Nguyên Đán");
+  assert.equal(lunarInfo.shortLabel, "1/1");
+
+  // Ca lỗi: đầu vào không hợp lệ trả về null
+  assert.equal(getLunarInfo(null), null);
+  assert.equal(getLunarInfo(dayjs("invalid-date")), null);
+});

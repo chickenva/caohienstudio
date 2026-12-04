@@ -19,6 +19,7 @@ import {
   Col,
   Divider,
   Typography,
+  Steps,
 } from "antd";
 import {
   CreditCardOutlined,
@@ -27,9 +28,15 @@ import {
   ReloadOutlined,
   ExclamationCircleFilled,
   CalendarOutlined,
+  FileTextOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
 import dayjs from "dayjs";
+import {
+  getStatusConfig,
+  normalizeBookingStatus,
+  getBookingSchedulePhase,
+} from "../../utils/bookingStatus";
 
 const { Countdown } = Statistic;
 const { Text, Paragraph } = Typography;
@@ -57,17 +64,13 @@ const isPayableBooking = (booking) => {
   return ["CONTRACT_SENT", "WAITING_PAYMENT"].includes(booking.status);
 };
 
-// Quy đổi trạng thái legacy/lỗi thanh toán về trạng thái dễ hiểu để hiển thị.
+// Quy đổi trạng thái legacy/lỗi thanh toán về chuẩn 4+1 để hiển thị.
 const getDisplayOrderStatus = (booking) => {
   if (isExpiredPendingBooking(booking)) {
     return "CANCELED";
   }
 
-  if (booking?.status === "EXPIRED" || booking?.status === "PAYMENT_FAILED") {
-    return "CANCELED";
-  }
-
-  return booking?.status;
+  return normalizeBookingStatus(booking?.status);
 };
 
 // Chuẩn hóa text thanh toán để khách không thấy trạng thái kỹ thuật cũ.
@@ -83,27 +86,26 @@ const getDisplayPaymentStatus = (booking) => {
   return booking?.payment_status_text || "Chưa thanh toán";
 };
 
-// Render tag trạng thái đơn trong màn chi tiết.
-const renderOrderStatus = (status) => {
-  const map = {
-    REQUESTED: { color: "orange", text: "Đã gửi yêu cầu" },
-    CONTRACT_SENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-    WAITING_PAYMENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-    PENDING: { color: "gold", text: "Chờ thanh toán" },
-    DEPOSITED: { color: "cyan", text: "Đã đặt cọc" },
-    CONFIRMED: { color: "blue", text: "Đã xác nhận" },
-    IN_PROGRESS: { color: "geekblue", text: "Đang thực hiện" },
-    COMPLETED: { color: "green", text: "Hoàn thành" },
-    CANCELED: { color: "red", text: "Đã hủy" },
+// Render tag trạng thái đơn trong màn chi tiết, kèm tiến độ thời gian thực cho đơn CONFIRMED.
+const renderOrderStatus = (status, booking = null) => {
+  const item = getStatusConfig(status);
+  const phase = booking ? getBookingSchedulePhase(booking) : null;
 
-    // Chống dữ liệu cũ
-    EXPIRED: { color: "red", text: "Đã hủy" },
-    PAYMENT_FAILED: { color: "red", text: "Đã hủy" },
-  };
+  return (
+    <Space wrap size={6}>
+      <Tag color={item.color} style={{ margin: 0 }}>{item.customerText || item.text}</Tag>
+      {phase && (
+        <Tag color={phase.color} style={{ margin: 0 }}>{phase.customerText}</Tag>
+      )}
+    </Space>
+  );
+};
 
-  const item = map[status] || { color: "default", text: status || "Không rõ" };
-
-  return <Tag color={item.color}>{item.text}</Tag>;
+const STEP_INDEX_MAP = {
+  REQUESTED: 0,
+  WAITING_PAYMENT: 1,
+  CONFIRMED: 2,
+  COMPLETED: 3,
 };
 
 // Render tag trạng thái thanh toán trong màn chi tiết.
@@ -265,6 +267,8 @@ const BookingDetail = () => {
   const isPendingExpired = isExpiredPendingBooking(booking);
   const displayOrderStatus = getDisplayOrderStatus(booking);
   const displayPaymentStatus = getDisplayPaymentStatus(booking);
+  const schedulePhase = getBookingSchedulePhase(booking);
+  const currentStep = STEP_INDEX_MAP[displayOrderStatus] ?? 0;
 
   if (loading) return <Spin fullscreen tip="Đang tải..." />;
 
@@ -302,6 +306,25 @@ const BookingDetail = () => {
           </Button>
         }
       >
+        {/* Thanh tiến trình đơn hàng chuẩn 4 bước */}
+        {displayOrderStatus !== "CANCELED" && (
+          <div style={{ marginBottom: 28, padding: "16px 20px", background: "#FAF7F2", borderRadius: 10, border: "1px solid #efebe4" }}>
+            <Steps
+              current={currentStep}
+              size="small"
+              items={[
+                { title: "Gửi yêu cầu" },
+                { title: "Hợp đồng & Cọc" },
+                {
+                  title: "Đã chốt lịch",
+                  description: displayOrderStatus === "CONFIRMED" && schedulePhase ? schedulePhase.customerText : undefined,
+                },
+                { title: "Hoàn tất" },
+              ]}
+            />
+          </div>
+        )}
+
         {/* Hàng 4 ô thống kê chi phí đồng bộ */}
         <Row gutter={[16, 16]} style={{ marginBottom: 24 }}>
           <Col xs={24} sm={12} md={6}>
@@ -372,15 +395,27 @@ const BookingDetail = () => {
           <Descriptions.Item label="Buổi chụp">
             {booking.shooting_session === "MORNING" ? "Buổi sáng (08:00–12:00)" :
               booking.shooting_session === "AFTERNOON" ? "Buổi chiều (13:00–17:00)" :
-                booking.shooting_session === "FULL_DAY" ? "Cả ngày (08:00–17:00)" :
-                  "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ"}
+                booking.shooting_session === "EVENING" ? "Buổi tối (17:30–21:30)" :
+                  booking.shooting_session === "FULL_DAY" ? "Cả ngày (08:00–17:00)" :
+                    booking.shooting_session === "CUSTOM" && booking.start_time && booking.end_time
+                      ? `Khung giờ riêng (${dayjs(booking.start_time).format("HH:mm")}–${dayjs(booking.end_time).format("HH:mm")})` :
+                      "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ"}
           </Descriptions.Item>
 
           <Descriptions.Item label="Dịch vụ chính">
             {mainServicesList.length > 0 ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ display: "flex", flexDirection: "column" }}>
                 {mainServicesList.map((name, i) => (
-                  <div key={i} style={{ fontWeight: 500 }}>{name}</div>
+                  <div
+                    key={i}
+                    style={{
+                      fontWeight: 600,
+                      padding: "6px 0",
+                      borderTop: i === 0 ? "none" : "1px dashed #eee",
+                    }}
+                  >
+                    {name}
+                  </div>
                 ))}
               </div>
             ) : "Dịch vụ chính"}
@@ -388,9 +423,18 @@ const BookingDetail = () => {
 
           <Descriptions.Item label="Các gói đi kèm">
             {addonServicesList.length > 0 ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <div style={{ display: "flex", flexDirection: "column" }}>
                 {addonServicesList.map((name, i) => (
-                  <div key={i} style={{ color: "#555" }}>+ {name}</div>
+                  <div
+                    key={i}
+                    style={{
+                      color: "#555",
+                      padding: "6px 0",
+                      borderTop: i === 0 ? "none" : "1px dashed #eee",
+                    }}
+                  >
+                    + {name}
+                  </div>
                 ))}
               </div>
             ) : (
@@ -407,7 +451,7 @@ const BookingDetail = () => {
           </Descriptions.Item>
 
           <Descriptions.Item label="Trạng thái đơn">
-            {renderOrderStatus(displayOrderStatus)}
+            {renderOrderStatus(displayOrderStatus, booking)}
           </Descriptions.Item>
 
           <Descriptions.Item label="Trạng thái thanh toán">
@@ -532,9 +576,13 @@ const BookingDetail = () => {
                     >
                       <div style={{ marginBottom: 6 }}>
                         <Text type="secondary">Dịch vụ: </Text>
-                        <Text strong>
-                          {booking?.service_id?.name || booking?.serviceName || "Dịch vụ"}
-                        </Text>
+                        <div style={{ marginTop: 2 }}>
+                          {[...mainServicesList, ...addonServicesList.map((n) => `+ ${n}`)].map((name, i) => (
+                            <div key={i}>
+                              <Text strong>{name}</Text>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                       <div style={{ marginBottom: 6 }}>
                         <Text type="secondary">Ngày chụp: </Text>
@@ -620,55 +668,29 @@ const BookingDetail = () => {
           <div
             style={{
               marginTop: 30,
-              background: "#e6f4ff",
+              background: schedulePhase?.key === "SHOOTING" ? "#f6ffed" : "#e6f4ff",
               padding: "20px",
               borderRadius: "8px",
-              border: "1px solid #91caff",
+              border: `1px solid ${schedulePhase?.key === "SHOOTING" ? "#b7eb8f" : "#91caff"}`,
             }}
           >
             <Alert
-              type="info"
+              type={schedulePhase?.key === "SHOOTING" ? "success" : "info"}
               showIcon
-              message="Lịch hẹn đã được xác nhận"
-              description="Cao Hiển Studio đã nhận và xác nhận lịch hẹn của bạn. Vui lòng đến đúng giờ để buổi chụp diễn ra tốt đẹp."
-            />
-          </div>
-        )}
-
-        {displayOrderStatus === "DEPOSITED" && (
-          <div
-            style={{
-              marginTop: 30,
-              background: "#fffbe6",
-              padding: "20px",
-              borderRadius: "8px",
-              border: "1px solid #ffe58f",
-            }}
-          >
-            <Alert
-              type="warning"
-              showIcon
-              message="Đơn hàng đã đặt cọc"
-              description="Để hủy đơn hàng đã cọc hoặc dời lịch chụp, vui lòng liên hệ trực tiếp với nhân viên qua Fanpage hoặc Hotline."
-            />
-          </div>
-        )}
-
-        {displayOrderStatus === "IN_PROGRESS" && (
-          <div
-            style={{
-              marginTop: 30,
-              background: "#f6ffed",
-              padding: "20px",
-              borderRadius: "8px",
-              border: "1px solid #b7eb8f",
-            }}
-          >
-            <Alert
-              type="success"
-              showIcon
-              message="Đang thực hiện buổi chụp"
-              description="Buổi chụp của bạn đang được tiến hành. Cảm ơn bạn đã lựa chọn Cao Hiển Studio!"
+              message={
+                schedulePhase?.key === "SHOOTING"
+                  ? "Buổi chụp đang diễn ra"
+                  : schedulePhase?.key === "AWAITING_SETTLEMENT"
+                    ? "Buổi chụp đã diễn ra — Chờ tất toán & bàn giao sản phẩm"
+                    : "Lịch hẹn đã được chốt chính thức"
+              }
+              description={
+                schedulePhase?.key === "SHOOTING"
+                  ? "Buổi chụp của bạn đang được tiến hành. Cảm ơn bạn đã lựa chọn Cao Hiển Studio!"
+                  : schedulePhase?.key === "AWAITING_SETTLEMENT"
+                    ? "Studio đang xử lý hậu kỳ sản phẩm ảnh. Phần chi phí còn lại sẽ được tất toán khi bàn giao sản phẩm."
+                    : "Cao Hiển Studio đã ghi nhận cọc và chốt lịch hẹn của bạn. Vui lòng đến đúng giờ; nếu cần dời lịch hãy liên hệ Fanpage hoặc Hotline."
+              }
             />
           </div>
         )}

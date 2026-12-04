@@ -11,6 +11,7 @@ const { verifyAdmin } = require("../middleware/authMiddleware");
 const router = express.Router();
 const templateUpload = multer({
   storage: multer.memoryStorage(),
+  defParamCharset: "utf8",
   limits: { fileSize: 15 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
     const extension = file.originalname.split(".").pop().toLowerCase();

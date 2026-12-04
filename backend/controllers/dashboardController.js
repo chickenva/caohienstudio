@@ -35,15 +35,10 @@ exports.getAdminOverview = async (req, res) => {
     const [
       totalBookings,
       requestedBookings,
-      contractSentBookings,
       waitingPaymentBookings,
-      legacyPendingBookings,
-      legacyDepositedBookings,
       confirmedBookings,
-      inProgressBookings,
       completedBookings,
       canceledBookings,
-      expiredBookings,
 
       monthlyBookings,
       totalCustomers,
@@ -63,15 +58,10 @@ exports.getAdminOverview = async (req, res) => {
       Booking.countDocuments(),
 
       Booking.countDocuments({ status: "REQUESTED" }),
-      Booking.countDocuments({ status: "CONTRACT_SENT" }),
-      Booking.countDocuments({ status: { $in: ["WAITING_PAYMENT", "CONTRACT_SENT"] } }),
-      Booking.countDocuments({ status: "PENDING" }),
-      Booking.countDocuments({ status: "DEPOSITED" }),
-      Booking.countDocuments({ status: "CONFIRMED" }),
-      Booking.countDocuments({ status: "IN_PROGRESS" }),
+      Booking.countDocuments({ status: { $in: ["WAITING_PAYMENT", "CONTRACT_SENT", "PENDING"] } }),
+      Booking.countDocuments({ status: { $in: ["CONFIRMED", "IN_PROGRESS", "DEPOSITED"] } }),
       Booking.countDocuments({ status: "COMPLETED" }),
-      Booking.countDocuments({ status: "CANCELED" }),
-      Booking.countDocuments({ status: "EXPIRED" }),
+      Booking.countDocuments({ status: { $in: ["CANCELED", "EXPIRED", "PAYMENT_FAILED"] } }),
 
       // Số đơn tạo trong tháng hiện tại
       Booking.countDocuments({
@@ -84,19 +74,19 @@ exports.getAdminOverview = async (req, res) => {
       Service.countDocuments({ is_active: true }),
       PublicGallery.countDocuments({ is_active: true }),
 
-      // Doanh thu kỳ vọng: tổng giá trị đơn CONFIRMED/IN_PROGRESS/COMPLETED/DEPOSITED
+      // Doanh thu kỳ vọng: tổng giá trị đơn đã chốt (CONFIRMED / COMPLETED + legacy IN_PROGRESS / DEPOSITED)
       Booking.aggregate([
         { $match: { status: { $in: ["CONFIRMED", "IN_PROGRESS", "COMPLETED", "DEPOSITED"] } } },
         { $group: { _id: null, total: { $sum: "$total_amount" } } },
       ]),
 
-      // Doanh thu từ đơn đang chờ cọc và legacy DEPOSITED.
+      // Doanh thu từ đơn đang chờ cọc
       Booking.aggregate([
-        { $match: { status: { $in: ["WAITING_PAYMENT", "CONTRACT_SENT", "DEPOSITED"] } } },
+        { $match: { status: { $in: ["WAITING_PAYMENT", "CONTRACT_SENT", "PENDING"] } } },
         { $group: { _id: null, total: { $sum: "$total_amount" } } },
       ]),
 
-      // Doanh thu đã hoàn thành
+      // Doanh thu đã hoàn tất
       Booking.aggregate([
         { $match: { status: "COMPLETED" } },
         { $group: { _id: null, total: { $sum: "$total_amount" } } },
@@ -113,7 +103,7 @@ exports.getAdminOverview = async (req, res) => {
         { $group: { _id: null, total: { $sum: "$total_amount" } } },
       ]),
 
-      // Doanh thu thực nhận: tổng các giao dịch SUCCESS từ bảng Payment
+      // Doanh thu thực nhận: tổng các giao dịch SUCCESS từ bảng Payment (cọc + tất toán)
       Payment.aggregate([
         { $match: { status: "SUCCESS" } },
         { $group: { _id: null, total: { $sum: "$amount" }, count: { $sum: 1 } } },
@@ -132,25 +122,24 @@ exports.getAdminOverview = async (req, res) => {
       ]),
     ]);
 
-    // Map kết quả aggregate trạng thái vào object dễ dùng hơn
+    // Map kết quả aggregate trạng thái về đúng 5 trạng thái chuẩn (gộp legacy)
     const bookingStatus = {
-      REQUESTED:      0,
+      REQUESTED:       0,
       WAITING_PAYMENT: 0,
-      PENDING:        0,
-      DEPOSITED:      0,
-      CONFIRMED:      0,
-      IN_PROGRESS:    0,
-      COMPLETED:      0,
-      CANCELED:       0,
-      EXPIRED:        0,
-      PAYMENT_FAILED: 0,
+      CONFIRMED:       0,
+      COMPLETED:       0,
+      CANCELED:        0,
     };
 
     bookingStatusAgg.forEach((item) => {
-      if (item._id === "CONTRACT_SENT") {
+      if (["WAITING_PAYMENT", "CONTRACT_SENT", "PENDING"].includes(item._id)) {
         bookingStatus.WAITING_PAYMENT += item.count;
-      } else {
-        bookingStatus[item._id] = item.count;
+      } else if (["CONFIRMED", "IN_PROGRESS", "DEPOSITED"].includes(item._id)) {
+        bookingStatus.CONFIRMED += item.count;
+      } else if (["CANCELED", "EXPIRED", "PAYMENT_FAILED"].includes(item._id)) {
+        bookingStatus.CANCELED += item.count;
+      } else if (Object.prototype.hasOwnProperty.call(bookingStatus, item._id)) {
+        bookingStatus[item._id] += item.count;
       }
     });
 
@@ -158,15 +147,10 @@ exports.getAdminOverview = async (req, res) => {
       cards: {
         totalBookings,
         requestedBookings,
-        contractSentBookings,
         waitingPaymentBookings,
-        pendingBookings:   waitingPaymentBookings + legacyPendingBookings,
-        depositedBookings: legacyDepositedBookings,
         confirmedBookings,
-        inProgressBookings,
         completedBookings,
         canceledBookings,
-        expiredBookings,
         monthlyBookings,
 
         totalCustomers,

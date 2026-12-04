@@ -25,25 +25,45 @@ const toContractType = (name) => String(name || "")
 
 const normalizeDisplayText = (value) => String(value || "").trim().replace(/\s+/g, " ");
 
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+const normalizeFilename = (value) => {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  // Khắc phục lỗi tên file UTF-8 bị giải mã nhầm theo latin1 (mojibake)
+  if (/[\u0080-\u00ff]/.test(raw) && !/[^\u0000-\u00ff]/.test(raw)) {
+    try {
+      return utf8FatalDecoder.decode(Buffer.from(raw, "latin1")).normalize("NFC");
+    } catch {
+      // Giữ nguyên nếu không phải chuỗi UTF-8 bị đọc nhầm latin1
+    }
+  }
+  return raw.normalize("NFC");
+};
+exports._normalizeFilename = normalizeFilename;
+
 const validateUploadFile = async (file) => {
   if (!file) return { error: "Chọn file DOCX hoặc XLSX trước khi tải lên." };
-  const extension = file.originalname.split(".").pop().toLowerCase();
+  const originalName = normalizeFilename(file.originalname);
+  const extension = originalName.split(".").pop().toLowerCase();
   if (!["docx", "xlsx"].includes(extension)) return { error: "Template chỉ hỗ trợ định dạng .docx hoặc .xlsx." };
   if (file.size > 15 * 1024 * 1024) return { error: "Dung lượng template tối đa là 15 MB." };
   if (file.buffer.length < 4 || file.buffer[0] !== 0x50 || file.buffer[1] !== 0x4b) {
     return { error: "File không phải gói DOCX/XLSX hợp lệ." };
   }
   const validation = await validateTemplateBuffer(file.buffer, extension);
-  return { extension, validation };
+  return { extension, originalName, validation };
 };
 
-const toPublicTemplate = (template) => ({
-  _id: String(template._id),
-  contract_type: template.contract_type || DEFAULT_CONTRACT_TYPE,
-  display_name: template.display_name || template.original_name,
-  original_name: template.original_name,
-  file_type: template.file_type,
-});
+const toPublicTemplate = (template) => {
+  const originalName = normalizeFilename(template.original_name);
+  return {
+    _id: String(template._id),
+    contract_type: template.contract_type || DEFAULT_CONTRACT_TYPE,
+    display_name: template.display_name || originalName,
+    original_name: originalName,
+    file_type: template.file_type,
+  };
+};
 
 const getTemplateListPayload = async () => {
   await ensureLegacyTemplateType();
@@ -95,7 +115,7 @@ const createTemplateRecord = async ({ file, extension, validation, contractType,
       contract_type: contractType,
       contract_type_name: contractTypeName,
       display_name: displayName,
-      original_name: file.originalname,
+      original_name: normalizeFilename(file.originalname),
       file_type: extension,
       file_url: uploaded.secure_url,
       public_id: uploaded.public_id,
@@ -203,7 +223,7 @@ exports.updateTemplate = async (req, res) => {
           resource_type: "raw",
           public_id: `contract-template-${template.contract_type}-${new mongoose.Types.ObjectId().toString()}.${fileValidation.extension}`,
         });
-        template.original_name = req.file.originalname;
+        template.original_name = fileValidation.originalName || normalizeFilename(req.file.originalname);
         template.file_type = fileValidation.extension;
         template.file_url = uploaded.secure_url;
         template.public_id = uploaded.public_id;
@@ -286,7 +306,7 @@ exports.downloadTemplate = async (req, res) => {
       ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
       : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     res.type(contentType);
-    res.attachment(template.original_name);
+    res.attachment(normalizeFilename(template.original_name));
     return res.send(Buffer.from(await fileResponse.arrayBuffer()));
   } catch (error) {
     console.error("Download contract template error:", error);

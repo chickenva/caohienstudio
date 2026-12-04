@@ -21,20 +21,11 @@ import {
 } from "@ant-design/icons";
 import axios from "axios";
 import "../../Home.css";
+import { getStatusConfig, normalizeBookingStatus } from "../../utils/bookingStatus";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#BFA16A";
 const PAYMENT_QR_URL = import.meta.env.VITE_PAYMENT_QR_URL || null;
-
-const statusConfig = {
-  REQUESTED: { color: "orange", text: "Yêu cầu mới" },
-  CONTRACT_SENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  WAITING_PAYMENT: { color: "gold", text: "Đã gửi HĐ / Chờ cọc" },
-  CONFIRMED: { color: "green", text: "Đã xác nhận" },
-  IN_PROGRESS: { color: "blue", text: "Đang thực hiện" },
-  COMPLETED: { color: "green", text: "Hoàn thành" },
-  CANCELED: { color: "red", text: "Đã hủy" },
-};
 
 const formatCurrency = (val) => `${Number(val || 0).toLocaleString("vi-VN")}đ`;
 
@@ -110,8 +101,8 @@ const ContractReview = () => {
 
   const totalAmount = booking.total_amount || 0;
   const depositAmount = booking.deposit_amount || Math.round(totalAmount * (booking.deposit_percent || 30) / 100);
-  const isAlreadyConfirmed = ["CONFIRMED", "IN_PROGRESS", "COMPLETED"].includes(booking.status);
-  const currentStatus = statusConfig[booking.status] || { color: "default", text: booking.status || "Không rõ" };
+  const isAlreadyConfirmed = ["CONFIRMED", "COMPLETED"].includes(normalizeBookingStatus(booking.status));
+  const currentStatus = getStatusConfig(booking.status);
   const bookingCode = String(booking._id).slice(-8).toUpperCase();
   const qrImageSrc = paymentQrUrl || PAYMENT_QR_URL;
 

@@ -43,7 +43,6 @@ import AdminGalleries from "./pages/admin/AdminGalleries";
 import AdminServices from "./pages/admin/AdminServices";
 import AdminCustomers from "./pages/admin/AdminCustomers";
 import AdminAccountsList from "./pages/admin/AdminAccountsList";
-import AdminAccountForm from "./pages/admin/AdminAccountForm";
 
 import CreateOrder from "./pages/admin/CreateOrder";
 import ServiceForm from "./pages/admin/ServiceForm";
@@ -134,7 +133,6 @@ function App() {
           <Route path="categories/:type" element={<AdminCategories />} />
 
           <Route path="accounts" element={<AdminAccountsList />} />
-          <Route path="accounts/add" element={<AdminAccountForm />} />
 
           <Route path="website/home-images" element={<AdminWebsiteImages defaultPage="HOME" />} />
           <Route path="website/about-images" element={<AdminWebsiteImages defaultPage="ABOUT" />} />

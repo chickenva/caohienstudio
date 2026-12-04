@@ -4,15 +4,17 @@
  *  - Customer: tạo yêu cầu đặt lịch, xem đơn và hợp đồng.
  *  - Admin: tạo đơn hộ, gửi hợp đồng PDF, xác nhận đã nhận cọc (tiền mặt/CK), cập nhật trạng thái, phân công thợ.
  *
- * LUỒNG TRẠNG THÁI:
- *  REQUESTED → WAITING_PAYMENT → CONFIRMED → IN_PROGRESS → COMPLETED
- *  CONTRACT_SENT is a legacy alias for WAITING_PAYMENT and remains readable.
- *  Tại mọi bước đều có thể chuyển sang CANCELED (trừ COMPLETED).
+ * LUỒNG TRẠNG THÁI CHUẨN (4+1):
+ *  REQUESTED → WAITING_PAYMENT → CONFIRMED → COMPLETED
+ *  Tại mọi bước trước COMPLETED đều có thể chuyển sang CANCELED.
+ *  Tiến độ thực tế của đơn CONFIRMED (UPCOMING / SHOOTING / AWAITING_SETTLEMENT)
+ *  được tính tự động (derived state) theo start_time và end_time.
  *
  * Thanh toán: Thủ công (tiền mặt hoặc chuyển khoản). Không dùng cổng thanh toán.
  * Admin xác nhận đã nhận cọc qua API /confirm-deposit → booking chuyển CONFIRMED.
+ * Admin xác nhận hoàn tất & tất toán qua PUT /:id/status (COMPLETED) → tự tạo Payment phần còn lại.
  *
- * LUỒNG LEGACY (backward-compat): PENDING → DEPOSITED → CONFIRMED → COMPLETED | CANCELED
+ * LEGACY (backward-compat): CONTRACT_SENT, IN_PROGRESS, PENDING, DEPOSITED chỉ giữ để đọc & chuyển tiếp dữ liệu cũ.
  */
 const mongoose = require("mongoose");
 const Booking = require("../models/Booking");
@@ -35,16 +37,16 @@ const {
 } = require("../services/contractTemplateService");
 const { calculateTravelEstimate, STUDIO_ORIGIN } = require("../utils/travelPricing");
 
-// Trạng thái hợp lệ trong luồng mới
+// Trạng thái hợp lệ trong luồng chuẩn 4+1 (kèm legacy để tương thích dữ liệu cũ)
 const BOOKING_STATUSES = [
   "REQUESTED",
-  "CONTRACT_SENT",
   "WAITING_PAYMENT",
   "CONFIRMED",
-  "IN_PROGRESS",
   "COMPLETED",
   "CANCELED",
   // Legacy
+  "CONTRACT_SENT",
+  "IN_PROGRESS",
   "PENDING",
   "DEPOSITED",
 ];
@@ -52,15 +54,30 @@ const BOOKING_STATUSES = [
 // Quy tắc chuyển trạng thái hợp lệ (admin dùng updateBookingStatus)
 const VALID_TRANSITIONS = {
   REQUESTED: ["WAITING_PAYMENT", "CANCELED"],
-  CONTRACT_SENT: ["REQUESTED", "WAITING_PAYMENT", "CANCELED"], // legacy; admin có thể chuẩn hóa đơn cũ
-  WAITING_PAYMENT: ["CANCELED"],
-  CONFIRMED: ["IN_PROGRESS", "CANCELED"],
-  IN_PROGRESS: ["COMPLETED"],
+  WAITING_PAYMENT: ["CANCELED"], // Chuyển sang CONFIRMED qua API /confirm-deposit
+  CONFIRMED: ["COMPLETED", "CANCELED"],
   COMPLETED: [],
   CANCELED: [],
-  // Legacy
-  PENDING: ["DEPOSITED", "CONFIRMED", "CANCELED"],
-  DEPOSITED: ["CONFIRMED", "CANCELED"],
+  // Legacy (tương thích đơn cũ trong DB)
+  CONTRACT_SENT: ["REQUESTED", "WAITING_PAYMENT", "CANCELED"],
+  IN_PROGRESS: ["COMPLETED", "CANCELED"],
+  PENDING: ["CONFIRMED", "CANCELED"],
+  DEPOSITED: ["CONFIRMED", "COMPLETED", "CANCELED"],
+};
+
+// Tính tiến độ thời gian thực (derived state) cho đơn đã chốt lịch (CONFIRMED)
+const computeSchedulePhase = (booking) => {
+  if (!booking || !["CONFIRMED", "IN_PROGRESS", "DEPOSITED"].includes(booking.status)) {
+    return null;
+  }
+  if (!booking.start_time) return null;
+  const now = Date.now();
+  const startMs = new Date(booking.start_time).getTime();
+  const endMs = booking.end_time ? new Date(booking.end_time).getTime() : startMs;
+  if (Number.isNaN(startMs)) return null;
+  if (now < startMs) return "UPCOMING";
+  if (now <= endMs) return "SHOOTING";
+  return "AWAITING_SETTLEMENT";
 };
 
 
@@ -169,6 +186,7 @@ const buildBookingResponse = async (booking, options = {}) => {
 
   const result = {
     ...bookingObj,
+    schedule_phase: computeSchedulePhase(bookingObj),
     total_amount: paymentSummary.total_amount,
     paid_amount: paymentSummary.paid_amount,
     remaining_amount: paymentSummary.remaining_amount,
@@ -1701,9 +1719,13 @@ exports.getAllBookingsForAdmin = async (req, res) => {
     const query = {};
 
     if (status && status !== "ALL") {
-      query.status = status === "WAITING_PAYMENT"
-        ? { $in: ["WAITING_PAYMENT", "CONTRACT_SENT"] }
-        : status;
+      if (status === "WAITING_PAYMENT") {
+        query.status = { $in: ["WAITING_PAYMENT", "CONTRACT_SENT", "PENDING"] };
+      } else if (status === "CONFIRMED") {
+        query.status = { $in: ["CONFIRMED", "IN_PROGRESS", "DEPOSITED"] };
+      } else {
+        query.status = status;
+      }
     }
 
     const bookings = await Booking.find(query)
@@ -1729,7 +1751,7 @@ exports.getAllBookingsForAdmin = async (req, res) => {
 // Admin cập nhật trạng thái đơn đặt lịch.
 exports.updateBookingStatus = async (req, res) => {
   try {
-    const { status } = req.body;
+    const { status, payment_method, payment_note } = req.body;
 
     if (!BOOKING_STATUSES.includes(status)) {
       return res.status(400).json({
@@ -1757,6 +1779,18 @@ exports.updateBookingStatus = async (req, res) => {
       });
     }
 
+    // Tính số tiền còn lại TRƯỚC khi đổi status sang COMPLETED để ghi nhận Payment tất toán chính xác.
+    let preCompleteRemaining = 0;
+    if (status === "COMPLETED") {
+      if (payment_method && !["CASH", "TRANSFER", "MANUAL"].includes(payment_method)) {
+        return res.status(400).json({
+          message: "Phương thức tất toán không hợp lệ. Chọn CASH hoặc TRANSFER.",
+        });
+      }
+      const preSummary = await buildBookingPaymentSummary(booking);
+      preCompleteRemaining = preSummary.remaining_amount;
+    }
+
     booking.status = status;
 
     if (status === "CANCELED") {
@@ -1771,6 +1805,20 @@ exports.updateBookingStatus = async (req, res) => {
     }
 
     await booking.save();
+
+    // Nếu admin hoàn tất đơn và vẫn còn công nợ, tạo bản ghi Payment tất toán để doanh thu thực nhận khớp 100%.
+    if (status === "COMPLETED" && preCompleteRemaining > 0) {
+      await Payment.create({
+        reference_id: booking._id,
+        reference_type: "BOOKING",
+        amount: preCompleteRemaining,
+        payment_method: ["CASH", "TRANSFER"].includes(payment_method) ? payment_method : "CASH",
+        payment_type: "FULL",
+        payment_note: String(payment_note || "").trim() || "Tất toán khi hoàn tất đơn",
+        status: "SUCCESS",
+        paid_at: new Date(),
+      });
+    }
 
     // Chỉ gửi email cho khách khi đơn đã được xác nhận cọc (CONFIRMED), hoàn thành (COMPLETED) hoặc bị hủy (CANCELED)
     if (["CONFIRMED", "COMPLETED", "CANCELED"].includes(status)) {
@@ -1788,23 +1836,6 @@ exports.updateBookingStatus = async (req, res) => {
         });
       } else {
         await mailService.sendStatusChangeEmail(booking, getBookingCustomer(booking));
-      }
-    }
-
-    // Nếu admin chuyển hoàn thành, tạo payment phần còn lại để đơn hiển thị đã tất toán.
-    if (status === "COMPLETED") {
-      const summary = await buildBookingPaymentSummary(booking);
-
-      if (summary.remaining_amount > 0) {
-        await Payment.create({
-          reference_id: booking._id,
-          reference_type: "BOOKING",
-          amount: summary.remaining_amount,
-          payment_method: "MANUAL",
-          payment_type: "ADMIN_COMPLETE_REMAINING",
-          status: "SUCCESS",
-          paid_at: new Date(),
-        });
       }
     }
 

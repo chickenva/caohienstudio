@@ -88,7 +88,9 @@ const AdminLayout = () => {
           const payload = JSON.parse(atob(token.split(".")[1]));
           setIsSuperAdmin(payload.isSuperAdmin === true);
         }
-      } catch (_) {}
+      } catch {
+        // Bỏ qua nếu token không ở định dạng JWT chuẩn
+      }
     } catch (error) {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
@@ -211,7 +213,6 @@ const AdminLayout = () => {
       children: [
         { key: "/admin/customers", label: "Khách hàng" },
         { key: "/admin/accounts", label: "Quản trị viên" },
-        { key: "/admin/accounts/add", label: "Thêm quản trị viên" },
       ],
     },
     {

@@ -99,17 +99,14 @@ export function convertSolar2Lunar(dd, mm, yy, timeZone = 7) {
     monthStart = getNewMoonDay(k, timeZone);
   }
   let a11 = getLunarMonth11(yy, timeZone);
-  const b11 = a11;
-  let lunarYear = yy;
+  let b11 = a11;
+  let lunarYear;
   if (a11 >= monthStart) {
-    lunarYear = yy - 1;
+    lunarYear = yy;
     a11 = getLunarMonth11(yy - 1, timeZone);
   } else {
-    const nextA11 = getLunarMonth11(yy + 1, timeZone);
-    if (nextA11 <= monthStart) {
-      lunarYear = yy + 1;
-      a11 = nextA11;
-    }
+    lunarYear = yy + 1;
+    b11 = getLunarMonth11(yy + 1, timeZone);
   }
   const lunarDay = dayNumber - monthStart + 1;
   const diff = Math.floor((monthStart - a11) / 29);
