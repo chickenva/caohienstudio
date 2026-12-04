@@ -1,0 +1,14 @@
+# Historical test/obsolete findings audited on 2026-12-04 (all files deleted or keys removed/expired).
+# 1-2. Expired local Postman JWT tokens from deleted files (commit 159b181, 2026-05-20)
+159b181434c730052059d4b8807bcb0cc9f3ec8f:postman/collections/caohienstudio/CreatePhotographer.request.yaml:jwt:38
+159b181434c730052059d4b8807bcb0cc9f3ec8f:postman/collections/caohienstudio/Galleries.request.yaml:jwt:7
+
+# 3-4. Example token strings in old README.md (commit 25983a2, 2026-05-14; removed in later commits)
+25983a274aa75463dd0af2f11a53074df15b9cbb:README.md:generic-api-key:297
+25983a274aa75463dd0af2f11a53074df15b9cbb:README.md:generic-api-key:315
+
+# 5. Expired local Postman JWT token from deleted file (commit 25983a2, 2026-05-14)
+25983a274aa75463dd0af2f11a53074df15b9cbb:postman/collections/New Collection/Booking.request.yaml:jwt:79
+
+# 6. Obsolete VNPay sandbox hash secret in initial commit backend/.env (commit 806e8b5, 2026-04-23; VNPay & .env removed in 422e343 / f727461)
+806e8b568cce55e3770438bdd48f02962d39c410:backend/.env:generic-api-key:8
