@@ -206,22 +206,29 @@ const getBackendBaseUrl = () => {
   return (API_URL || "http://localhost:5000/api").replace(/\/api\/?$/, "");
 };
 
+const PUBLIC_SITE_ORIGIN = "https://caohienstudio.vn";
+
 /**
- * Tạo đường dẫn chia sẻ album có thẻ Open Graph động (hiển thị ảnh nổi bật & tiêu đề album
- * khi dán lên Facebook, Zalo, Messenger). Tự động đính kèm phiên bản ?v= để tránh Facebook cache ảnh cũ.
- * Nếu cấu hình VITE_SHARE_BASE_URL (kèm rewrite /share/galleries/* trên hosting), sẽ ưu tiên dùng domain chính.
+ * Tạo đường dẫn chia sẻ album theo đúng tên miền website (https://caohienstudio.vn/album/:id)
+ * đi qua Render Rewrite -> backend /album/:id để trả thẻ Open Graph động (ảnh nổi bật & tiêu đề album).
+ * Đính kèm ?v=<updatedAt> để Facebook/Zalo tự lấy lại ảnh mới ngay khi admin đổi ảnh bìa.
  */
 export const buildGalleryShareUrl = (galleryOrId) => {
   const id = typeof galleryOrId === "string" ? galleryOrId : galleryOrId?._id;
   if (!id) return "";
   const configuredBase = String(import.meta.env.VITE_SHARE_BASE_URL || "").trim().replace(/\/+$/, "");
-  const baseUrl = configuredBase || getBackendBaseUrl();
+  const isLocalBrowser =
+    typeof window !== "undefined" &&
+    /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+  const browserOrigin =
+    typeof window !== "undefined" && !isLocalBrowser ? window.location.origin : "";
+  const baseUrl = configuredBase || browserOrigin || PUBLIC_SITE_ORIGIN;
   const updatedAt =
     typeof galleryOrId === "object" && galleryOrId?.updatedAt
       ? new Date(galleryOrId.updatedAt).getTime()
       : null;
   const versionQuery = Number.isFinite(updatedAt) && updatedAt > 0 ? `?v=${updatedAt}` : "";
-  return `${baseUrl}/share/galleries/${encodeURIComponent(id)}${versionQuery}`;
+  return `${baseUrl}/album/${encodeURIComponent(id)}${versionQuery}`;
 };
 
 /**

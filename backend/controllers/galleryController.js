@@ -45,12 +45,25 @@ const resolveBackendBaseUrl = (req) => {
   return `${proto}://${forwardedHost}`;
 };
 
-const resolveShareSelfUrl = (req, backendBase, fallbackPath) => {
-  const host = req?.get?.("x-forwarded-host") || req?.get?.("host");
+const resolveShareSelfUrl = (req, backendBase, frontendBase, fallbackPath) => {
+  const originalUrl = req?.originalUrl || fallbackPath;
+  const reqPath = req?.path || originalUrl.split("?")[0];
+  const forwardedHost = req?.get?.("x-forwarded-host") || "";
+
+  // Khi truy cập qua đường dẫn đẹp /album/:id (được Render Static Site rewrite từ caohienstudio.vn/album/*),
+  // luôn đặt og:url theo tên miền chính caohienstudio.vn để Facebook hiển thị CAOHIENSTUDIO.VN.
+  if (reqPath.startsWith("/album/")) {
+    if (forwardedHost && !/onrender\.com$/i.test(forwardedHost) && !isLocalHost(forwardedHost)) {
+      return `https://${forwardedHost}${originalUrl}`;
+    }
+    return `${frontendBase}${originalUrl}`;
+  }
+
+  const host = forwardedHost || req?.get?.("host");
   if (host) {
     const rawProto = (req?.get?.("x-forwarded-proto") || req?.protocol || "https").split(",")[0].trim();
     const proto = isLocalHost(host) ? rawProto : "https";
-    return `${proto}://${host}${req.originalUrl || fallbackPath}`;
+    return `${proto}://${host}${originalUrl}`;
   }
   return `${backendBase}${fallbackPath}`;
 };
@@ -62,36 +75,54 @@ const resolveShareSelfUrl = (req, backendBase, fallbackPath) => {
  * - Ảnh relative (/public/...) → gắn domain backend
  * - Trống → fallback về og-image.jpg mặc định của website
  */
-const resolveGalleryOgImageUrl = (coverUrl, backendBase, frontendBase) => {
-  const fallback = `${frontendBase}/og-image.jpg`;
+const resolveGalleryOgImage = (coverUrl, backendBase, frontendBase) => {
+  const fallback = {
+    url: `${frontendBase}/og-image.jpg`,
+    width: 1024,
+    height: 381,
+    type: "image/jpeg",
+  };
   const trimmed = String(coverUrl || "").trim();
   if (!trimmed) return fallback;
 
   if (/drive\.google\.com|googleusercontent\.com/i.test(trimmed)) {
     const fileId = googleDriveService.extractDriveFileId(trimmed);
     if (fileId) {
-      return `${backendBase}/api/upload/drive-proxy/${encodeURIComponent(fileId)}?sz=w1200`;
+      return {
+        url: `${backendBase}/api/upload/drive-proxy/${encodeURIComponent(fileId)}?sz=w1200`,
+        width: 1200,
+        height: 800,
+        type: null,
+      };
     }
   }
 
   if (/^https?:\/\/res\.cloudinary\.com\/.+\/image\/upload\//i.test(trimmed)) {
     const httpsUrl = trimmed.replace(/^http:\/\//i, "https://");
-    if (!/\/image\/upload\/[^/]*f_jpg/i.test(httpsUrl)) {
-      return httpsUrl.replace("/image/upload/", "/image/upload/f_jpg,q_auto,w_1200,c_limit/");
-    }
-    return httpsUrl;
+    const transformed = /\/image\/upload\/[^/]*f_jpg/i.test(httpsUrl)
+      ? httpsUrl
+      : httpsUrl.replace("/image/upload/", "/image/upload/f_jpg,q_auto,w_1200,h_630,c_fill,g_auto/");
+    return {
+      url: transformed,
+      width: 1200,
+      height: 630,
+      type: "image/jpeg",
+    };
   }
 
   if (trimmed.startsWith("/")) {
-    return `${backendBase}${trimmed}`;
+    return { url: `${backendBase}${trimmed}`, width: 1200, height: 800, type: null };
   }
 
   if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
+    return { url: trimmed, width: 1200, height: 800, type: null };
   }
 
   return fallback;
 };
+
+const resolveGalleryOgImageUrl = (coverUrl, backendBase, frontendBase) =>
+  resolveGalleryOgImage(coverUrl, backendBase, frontendBase).url;
 
 // ==========================================
 // HELPER FUNCTIONS
@@ -558,11 +589,16 @@ exports.renderGallerySharePage = async (req, res) => {
   const backendBase = resolveBackendBaseUrl(req);
   const frontendBase = resolveFrontendBaseUrl();
   const rawId = String(req.params.id || "").trim();
-  const shareUrl = resolveShareSelfUrl(req, backendBase, `/share/galleries/${encodeURIComponent(rawId)}`);
+  const shareUrl = resolveShareSelfUrl(req, backendBase, frontendBase, `/album/${encodeURIComponent(rawId)}`);
 
   let pageTitle = DEFAULT_STUDIO_TITLE;
   let description = DEFAULT_STUDIO_DESC;
-  let ogImage = `${frontendBase}/og-image.jpg`;
+  let ogImageMeta = {
+    url: `${frontendBase}/og-image.jpg`,
+    width: 1024,
+    height: 381,
+    type: "image/jpeg",
+  };
   let imageAlt = "Cao Hiển Studio";
   let targetUrl = `${frontendBase}/galleries`;
   let ogType = "website";
@@ -571,7 +607,15 @@ exports.renderGallerySharePage = async (req, res) => {
     if (mongoose.Types.ObjectId.isValid(rawId)) {
       const gallery = await PublicGallery.findById(rawId);
       if (gallery && gallery.is_active) {
-        const hydrated = await resolveGalleryCover(gallery);
+        let timerId;
+        const hydrated = await Promise.race([
+          resolveGalleryCover(gallery),
+          new Promise((resolve) => {
+            timerId = setTimeout(() => resolve(toGalleryObject(gallery)), 4500);
+          }),
+        ]).finally(() => {
+          if (timerId) clearTimeout(timerId);
+        });
         const categoryDoc = gallery.category
           ? await Category.findOne({ slug: gallery.category, type: "GALLERY" }).select("name").lean()
           : null;
@@ -588,7 +632,7 @@ exports.renderGallerySharePage = async (req, res) => {
           : `Album ${categoryName}${gallery.location ? ` tại ${gallery.location}` : ""} – Thực hiện bởi Cao Hiển Studio. Chụp ảnh cưới & phóng sự cưới chuyên nghiệp tại Vĩnh Long, Bến Tre.`;
 
         const bestCover = hydrated.coverImage || hydrated.coverGridUrl || hydrated.coverPreviewUrl || "";
-        ogImage = resolveGalleryOgImageUrl(bestCover, backendBase, frontendBase);
+        ogImageMeta = resolveGalleryOgImage(bestCover, backendBase, frontendBase);
         imageAlt = gallery.title;
         targetUrl = `${frontendBase}/galleries/${gallery._id}`;
         ogType = "article";
@@ -598,6 +642,10 @@ exports.renderGallerySharePage = async (req, res) => {
     console.error("Render gallery share page error:", error.message);
   }
 
+  const ogImage = ogImageMeta.url;
+  const ogImageTypeTag = ogImageMeta.type
+    ? `\n  <meta property="og:image:type" content="${escapeHtml(ogImageMeta.type)}" />`
+    : "";
   const safeTargetJson = JSON.stringify(targetUrl).replace(/</g, "\\u003c");
   const html = `<!doctype html>
 <html lang="vi">
@@ -615,7 +663,8 @@ exports.renderGallerySharePage = async (req, res) => {
   <meta property="og:description" content="${escapeHtml(description)}" />
   <meta property="og:image" content="${escapeHtml(ogImage)}" />
   <meta property="og:image:secure_url" content="${escapeHtml(ogImage)}" />
-  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="${ogImageMeta.width}" />
+  <meta property="og:image:height" content="${ogImageMeta.height}" />${ogImageTypeTag}
   <meta property="og:image:alt" content="${escapeHtml(imageAlt)}" />
 
   <meta name="twitter:card" content="summary_large_image" />

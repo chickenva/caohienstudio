@@ -94,6 +94,7 @@ app.get("/health", (req, res) => {
 });
 
 // Trang chia sẻ album có Open Graph động (hiển thị ảnh nổi bật album khi share Facebook / Zalo)
+app.get("/album/:id", galleryController.renderGallerySharePage);
 app.get("/share/galleries/:id", galleryController.renderGallerySharePage);
 
 // Đăng ký API routes

@@ -43,14 +43,14 @@ test("resolveGalleryOgImageUrl: chuyển đổi chuẩn ảnh Cloudinary, Google
   const backend = "https://caohienstudio-api.onrender.com";
   const frontend = "https://caohienstudio.vn";
 
-  // 1. Cloudinary URL -> ép JPEG 1200px cho Facebook/Zalo
+  // 1. Cloudinary URL -> ép JPEG 1200x630 thông minh cho Facebook/Zalo
   assert.equal(
     galleryController.resolveGalleryOgImageUrl(
       "https://res.cloudinary.com/demo/image/upload/v12345/caohienstudio/uploads/cover.webp",
       backend,
       frontend,
     ),
-    "https://res.cloudinary.com/demo/image/upload/f_jpg,q_auto,w_1200,c_limit/v12345/caohienstudio/uploads/cover.webp",
+    "https://res.cloudinary.com/demo/image/upload/f_jpg,q_auto,w_1200,h_630,c_fill,g_auto/v12345/caohienstudio/uploads/cover.webp",
   );
 
   // 2. lh3.googleusercontent.com/d/<fileId>=s1800 -> qua backend drive-proxy
@@ -112,7 +112,8 @@ test("renderGallerySharePage: xuất HTML có thẻ og:image là ảnh nổi b�
     const res = createMockRes();
     const req = {
       params: { id: galleryId },
-      originalUrl: `/share/galleries/${galleryId}?v=1700000000`,
+      path: `/album/${galleryId}`,
+      originalUrl: `/album/${galleryId}?v=1700000000`,
       protocol: "http",
       get(header) {
         const h = header.toLowerCase();
@@ -131,9 +132,11 @@ test("renderGallerySharePage: xuất HTML có thẻ og:image là ảnh nổi b�
       res.body,
       /<meta property="og:image" content="https:\/\/caohienstudio-api\.onrender\.com\/api\/upload\/drive-proxy\/CoverPhotoID123\?sz=w1200" \/>/,
     );
+    assert.match(res.body, /<meta property="og:image:width" content="1200" \/>/);
+    assert.match(res.body, /<meta property="og:image:height" content="800" \/>/);
     assert.match(
       res.body,
-      /<meta property="og:url" content="https:\/\/caohienstudio-api\.onrender\.com\/share\/galleries\/6abccc623a5e1f37b3e3ea6c\?v=1700000000" \/>/,
+      /<meta property="og:url" content="https:\/\/caohienstudio\.vn\/album\/6abccc623a5e1f37b3e3ea6c\?v=1700000000" \/>/,
     );
     assert.match(res.body, /window\.location\.replace\("https:\/\/caohienstudio\.vn\/galleries\/6abccc623a5e1f37b3e3ea6c"\)/);
     assert.doesNotMatch(res.body, /Cho Thuê Máy Ảnh/i);

@@ -70,6 +70,7 @@ exports.proxyDriveImage = async (req, res) => {
     const fallbackUrl = `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=${sz}`;
 
     let response = await fetch(targetUrl, {
+      signal: AbortSignal.timeout(8000),
       headers: {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
       },
@@ -77,6 +78,7 @@ exports.proxyDriveImage = async (req, res) => {
 
     if (!response.ok) {
       response = await fetch(fallbackUrl, {
+        signal: AbortSignal.timeout(8000),
         headers: {
           "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         },

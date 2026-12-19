@@ -2,8 +2,8 @@ const mongoose = require("mongoose");
 
 const contractTemplateSchema = new mongoose.Schema({
   // key remains unique for compatibility with the previous single-template record.
-  key: { type: String, default: () => new mongoose.Types.ObjectId().toString(), unique: true, index: true },
-  contract_type: { type: String, required: true, trim: true, lowercase: true, index: true },
+  key: { type: String, default: () => new mongoose.Types.ObjectId().toString(), unique: true },
+  contract_type: { type: String, required: true, trim: true, lowercase: true },
   contract_type_name: { type: String, required: true, trim: true },
   display_name: { type: String, required: true, trim: true },
   original_name: { type: String, required: true, trim: true },

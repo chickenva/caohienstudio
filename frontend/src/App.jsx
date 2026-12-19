@@ -3,7 +3,7 @@
  * Root component và cấu hình routing toàn ứng dụng.
  * Phân tách routes theo nhóm: Public (Landing/Auth), Customer (đã đăng nhập) và Admin.
  */
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-dom";
 
 import CustomerLayout from "./components/layout/CustomerLayout";
 import AdminLayout from "./components/layout/AdminLayout";
@@ -59,6 +59,12 @@ import NotFound from "./pages/NotFound";
 import MaintenancePage from "./pages/MaintenancePage";
 // ----------------------------------
 
+// Fallback route /album/:id -> /galleries/:id khi mở trên trình duyệt local hoặc khi chưa bật rewrite hosting.
+function AlbumShareRedirect() {
+  const { id } = useParams();
+  return <Navigate to={id ? `/galleries/${id}` : "/galleries"} replace />;
+}
+
 // Component gốc khai báo toàn bộ route public, customer và admin.
 function App() {
   return (
@@ -75,6 +81,7 @@ function App() {
           <Route path="/faq" element={<FAQ />} />
           <Route path="/galleries" element={<Galleries />} />
           <Route path="/galleries/:id" element={<GalleryDetail />} />
+          <Route path="/album/:id" element={<AlbumShareRedirect />} />
           <Route path="/services" element={<Services />} />
           <Route path="/services/:id" element={<ServiceDetail />} />
           <Route path="/booking" element={<Booking />} />
