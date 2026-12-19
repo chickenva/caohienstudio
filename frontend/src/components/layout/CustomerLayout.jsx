@@ -229,9 +229,6 @@ const CustomerLayout = () => {
           <span onClick={() => handleMenuClick("/booking")} style={menuStyle("/booking")}>
             ĐẶT LỊCH
           </span>
-          <span onClick={() => handleMenuClick("/camera-rentals")} style={menuStyle("/camera-rentals")}>
-            THUÊ MÁY ẢNH
-          </span>
           <span onClick={() => handleMenuClick("/contact")} style={menuStyle("/contact")}>
             LIÊN HỆ
           </span>
@@ -320,7 +317,6 @@ const CustomerLayout = () => {
             { label: "THƯ VIỆN ẢNH", path: "/galleries" },
             { label: "DỊCH VỤ", path: "/services" },
             { label: "ĐẶT LỊCH HẸN", path: "/booking" },
-            { label: "THUÊ MÁY ẢNH", path: "/camera-rentals" },
             { label: "LIÊN HỆ", path: "/contact" },
           ].map((item) => (
             <div

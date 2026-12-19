@@ -14,6 +14,7 @@ const dns = require("node:dns");
 // Routes
 const authRoutes = require("./routes/authRoutes");
 const galleryRoutes = require("./routes/galleryRoutes");
+const galleryController = require("./controllers/galleryController");
 const serviceRoutes = require("./routes/serviceRoutes");
 const bookingRoutes = require("./routes/bookingRoutes");
 const categoryRoutes = require("./routes/categoryRoutes");
@@ -25,13 +26,13 @@ const aiChatRoutes = require("./routes/aiChatRoutes");
 const uploadRoutes = require("./routes/uploadRoutes");
 const websiteRoutes = require("./routes/websiteRoutes");
 const bannerRoutes = require("./routes/bannerRoutes");
-const cameraRentalRoutes = require("./routes/cameraRentalRoutes");
 const holidayRoutes = require("./routes/holidayRoutes");
 
 // Cron jobs
 const setupCronJobs = require("./jobs/cronJobs");
 
 const app = express();
+app.set("trust proxy", 1);
 
 app.use(express.json());
 app.use(cors());
@@ -92,6 +93,9 @@ app.get("/health", (req, res) => {
   res.send("Cao Hiển Studio API is running...");
 });
 
+// Trang chia sẻ album có Open Graph động (hiển thị ảnh nổi bật album khi share Facebook / Zalo)
+app.get("/share/galleries/:id", galleryController.renderGallerySharePage);
+
 // Đăng ký API routes
 app.use("/api/auth", authRoutes);
 app.use("/api/galleries", galleryRoutes);
@@ -106,7 +110,6 @@ app.use("/api/ai-chat", aiChatRoutes);
 app.use("/api/upload", uploadRoutes);
 app.use("/api/website", websiteRoutes);
 app.use("/api/banners", bannerRoutes);
-app.use("/api/camera-rentals", cameraRentalRoutes);
 app.use("/api/holidays", holidayRoutes);
 
 const PORT = process.env.PORT || 5000;

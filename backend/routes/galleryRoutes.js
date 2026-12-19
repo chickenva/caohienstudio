@@ -31,6 +31,8 @@ router.post("/admin/:id/refresh-images", verifyAdmin, galleryController.refreshG
 // ==========================================
 router.get("/", galleryController.getAllGalleries);
 
+router.get("/:id/share", galleryController.renderGallerySharePage);
+
 router.get("/:id", galleryController.getGalleryById);
 
 module.exports = router;

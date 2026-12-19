@@ -3,11 +3,95 @@
  * Quản lý album ảnh công khai (PublicGallery) liên kết với Google Drive.
  * Hỗ trợ ảnh bìa động từ Drive, cache phía server và hiển thị nhiều kích thước ảnh.
  */
+const mongoose           = require("mongoose");
 const PublicGallery      = require("../models/PublicGallery");
+const Category           = require("../models/Category");
 const googleDriveService = require("../services/googleDriveService");
 
 // Header cache cho public endpoint — cache 60s, stale-while-revalidate 5 phút
 const PUBLIC_CACHE_HEADER = "public, max-age=60, stale-while-revalidate=300";
+
+const DEFAULT_STUDIO_TITLE = "Cao Hiển Studio | Chụp Ảnh Cưới & Phóng Sự Cưới Vĩnh Long";
+const DEFAULT_STUDIO_DESC =
+  "Studio chụp ảnh cưới, phóng sự cưới và quay phim chuyên nghiệp tại Vĩnh Long. Phục vụ khu vực Vĩnh Long, Bến Tre và các tỉnh lân cận.";
+
+const CATEGORY_FALLBACK_LABELS = {
+  WEDDING: "Ảnh cưới",
+  PORTRAIT: "Chân dung",
+  EVENT: "Sự kiện",
+  GRADUATION: "Kỷ yếu",
+};
+
+const escapeHtml = (value = "") =>
+  String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const isLocalHost = (host = "") => /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(host).trim());
+
+const resolveFrontendBaseUrl = () =>
+  String(process.env.FRONTEND_URL || "https://caohienstudio.vn").trim().replace(/\/+$/, "");
+
+const resolveBackendBaseUrl = (req) => {
+  if (process.env.BACKEND_URL) {
+    return String(process.env.BACKEND_URL).trim().replace(/\/api\/?$/, "").replace(/\/+$/, "");
+  }
+  const forwardedHost = req?.get?.("x-forwarded-host") || req?.get?.("host") || "localhost:5000";
+  const rawProto = (req?.get?.("x-forwarded-proto") || req?.protocol || "https").split(",")[0].trim();
+  const proto = isLocalHost(forwardedHost) ? rawProto : "https";
+  return `${proto}://${forwardedHost}`;
+};
+
+const resolveShareSelfUrl = (req, backendBase, fallbackPath) => {
+  const host = req?.get?.("x-forwarded-host") || req?.get?.("host");
+  if (host) {
+    const rawProto = (req?.get?.("x-forwarded-proto") || req?.protocol || "https").split(",")[0].trim();
+    const proto = isLocalHost(host) ? rawProto : "https";
+    return `${proto}://${host}${req.originalUrl || fallbackPath}`;
+  }
+  return `${backendBase}${fallbackPath}`;
+};
+
+/**
+ * Chuẩn hóa URL ảnh bìa của album thành ảnh OG an toàn cho bot Facebook / Zalo:
+ * - Ảnh Google Drive / googleusercontent → đi qua backend proxy JPEG 1200px (tránh lỗi 403/referrer)
+ * - Ảnh Cloudinary → ép JPEG nén tối ưu 1200px (f_jpg,q_auto,w_1200,c_limit)
+ * - Ảnh relative (/public/...) → gắn domain backend
+ * - Trống → fallback về og-image.jpg mặc định của website
+ */
+const resolveGalleryOgImageUrl = (coverUrl, backendBase, frontendBase) => {
+  const fallback = `${frontendBase}/og-image.jpg`;
+  const trimmed = String(coverUrl || "").trim();
+  if (!trimmed) return fallback;
+
+  if (/drive\.google\.com|googleusercontent\.com/i.test(trimmed)) {
+    const fileId = googleDriveService.extractDriveFileId(trimmed);
+    if (fileId) {
+      return `${backendBase}/api/upload/drive-proxy/${encodeURIComponent(fileId)}?sz=w1200`;
+    }
+  }
+
+  if (/^https?:\/\/res\.cloudinary\.com\/.+\/image\/upload\//i.test(trimmed)) {
+    const httpsUrl = trimmed.replace(/^http:\/\//i, "https://");
+    if (!/\/image\/upload\/[^/]*f_jpg/i.test(httpsUrl)) {
+      return httpsUrl.replace("/image/upload/", "/image/upload/f_jpg,q_auto,w_1200,c_limit/");
+    }
+    return httpsUrl;
+  }
+
+  if (trimmed.startsWith("/")) {
+    return `${backendBase}${trimmed}`;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+
+  return fallback;
+};
 
 // ==========================================
 // HELPER FUNCTIONS
@@ -463,5 +547,113 @@ exports.refreshGalleryImages = async (req, res) => {
     res.status(500).json({ message: "Lỗi làm mới ảnh từ Drive", error: error.message });
   }
 };
+
+/**
+ * [GET] /share/galleries/:id  (và alias /api/galleries/:id/share)
+ * Trả về HTML có sẵn thẻ Open Graph động (ảnh nổi bật, tiêu đề, mô tả của album)
+ * cho các crawler mạng xã hội (Facebook, Zalo, Messenger, Telegram...),
+ * đồng thời chuyển hướng tức thì trình duyệt người dùng thật sang trang album React.
+ */
+exports.renderGallerySharePage = async (req, res) => {
+  const backendBase = resolveBackendBaseUrl(req);
+  const frontendBase = resolveFrontendBaseUrl();
+  const rawId = String(req.params.id || "").trim();
+  const shareUrl = resolveShareSelfUrl(req, backendBase, `/share/galleries/${encodeURIComponent(rawId)}`);
+
+  let pageTitle = DEFAULT_STUDIO_TITLE;
+  let description = DEFAULT_STUDIO_DESC;
+  let ogImage = `${frontendBase}/og-image.jpg`;
+  let imageAlt = "Cao Hiển Studio";
+  let targetUrl = `${frontendBase}/galleries`;
+  let ogType = "website";
+
+  try {
+    if (mongoose.Types.ObjectId.isValid(rawId)) {
+      const gallery = await PublicGallery.findById(rawId);
+      if (gallery && gallery.is_active) {
+        const hydrated = await resolveGalleryCover(gallery);
+        const categoryDoc = gallery.category
+          ? await Category.findOne({ slug: gallery.category, type: "GALLERY" }).select("name").lean()
+          : null;
+        const categoryName =
+          categoryDoc?.name ||
+          CATEGORY_FALLBACK_LABELS[gallery.category] ||
+          gallery.category ||
+          "Album ảnh";
+
+        pageTitle = `${gallery.title} | Cao Hiển Studio`;
+        const rawDesc = String(gallery.description || "").trim();
+        description = rawDesc
+          ? (rawDesc.length > 220 ? `${rawDesc.slice(0, 217)}...` : rawDesc)
+          : `Album ${categoryName}${gallery.location ? ` tại ${gallery.location}` : ""} – Thực hiện bởi Cao Hiển Studio. Chụp ảnh cưới & phóng sự cưới chuyên nghiệp tại Vĩnh Long, Bến Tre.`;
+
+        const bestCover = hydrated.coverImage || hydrated.coverGridUrl || hydrated.coverPreviewUrl || "";
+        ogImage = resolveGalleryOgImageUrl(bestCover, backendBase, frontendBase);
+        imageAlt = gallery.title;
+        targetUrl = `${frontendBase}/galleries/${gallery._id}`;
+        ogType = "article";
+      }
+    }
+  } catch (error) {
+    console.error("Render gallery share page error:", error.message);
+  }
+
+  const safeTargetJson = JSON.stringify(targetUrl).replace(/</g, "\\u003c");
+  const html = `<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(pageTitle)}</title>
+  <meta name="description" content="${escapeHtml(description)}" />
+
+  <meta property="og:type" content="${ogType}" />
+  <meta property="og:locale" content="vi_VN" />
+  <meta property="og:site_name" content="Cao Hiển Studio" />
+  <meta property="og:url" content="${escapeHtml(shareUrl)}" />
+  <meta property="og:title" content="${escapeHtml(pageTitle)}" />
+  <meta property="og:description" content="${escapeHtml(description)}" />
+  <meta property="og:image" content="${escapeHtml(ogImage)}" />
+  <meta property="og:image:secure_url" content="${escapeHtml(ogImage)}" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:alt" content="${escapeHtml(imageAlt)}" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtml(pageTitle)}" />
+  <meta name="twitter:description" content="${escapeHtml(description)}" />
+  <meta name="twitter:image" content="${escapeHtml(ogImage)}" />
+
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FAF7F2; color: #2F2F2F; display: flex; min-height: 100vh; align-items: center; justify-content: center; padding: 24px; }
+    .card { max-width: 520px; width: 100%; background: #fff; border: 1px solid #E8DED2; border-radius: 12px; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,0.06); text-align: center; }
+    .card img { width: 100%; max-height: 320px; object-fit: cover; display: block; background: #f2ece2; }
+    .body { padding: 24px; }
+    h1 { margin: 0 0 10px; font-size: 20px; font-weight: 600; color: #1F1F1F; }
+    p { margin: 0 0 20px; font-size: 14px; color: #666; line-height: 1.6; }
+    a.btn { display: inline-block; background: #BFA16A; color: #fff; text-decoration: none; padding: 12px 24px; border-radius: 6px; font-weight: 600; font-size: 14px; }
+  </style>
+  <script>window.location.replace(${safeTargetJson});</script>
+</head>
+<body>
+  <div class="card">
+    <img src="${escapeHtml(ogImage)}" alt="${escapeHtml(imageAlt)}" />
+    <div class="body">
+      <h1>${escapeHtml(pageTitle)}</h1>
+      <p>${escapeHtml(description)}</p>
+      <a class="btn" href="${escapeHtml(targetUrl)}">Xem trọn bộ album tại Cao Hiển Studio</a>
+    </div>
+  </div>
+</body>
+</html>`;
+
+  res.set({
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
+    Vary: "Host, X-Forwarded-Host",
+  });
+  return res.status(200).send(html);
+};
+
+exports.resolveGalleryOgImageUrl = resolveGalleryOgImageUrl;
 
 

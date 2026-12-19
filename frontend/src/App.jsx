@@ -50,14 +50,9 @@ import GalleryForm from "./pages/admin/GalleryForm";
 import AdminCategories from "./pages/admin/AdminCategories";
 import AdminWebsiteImages from "./pages/admin/AdminWebsiteImages";
 import AdminBanners from "./pages/admin/AdminBanners";
-import AdminCameraRentals from "./pages/admin/AdminCameraRentals";
 import AdminHolidays from "./pages/admin/AdminHolidays";
 import AdminContractTemplates from "./pages/admin/AdminContractTemplates";
 import AdminOrderDetail from "./pages/admin/AdminOrderDetail";
-
-// Customer: Camera Rental
-import CameraRental from "./pages/customer/CameraRental";
-import CameraRentalDetail from "./pages/customer/CameraRentalDetail";
 
 // --- Special Pages ---
 import NotFound from "./pages/NotFound";
@@ -87,10 +82,6 @@ function App() {
           <Route path="/contact" element={<Contact />} />
           <Route path="/promotions" element={<Navigate to="/" replace />} />
           <Route path="/uu-dai" element={<Navigate to="/" replace />} />
-          <Route path="/camera-rental" element={<CameraRental />} />
-          <Route path="/camera-rentals" element={<CameraRental />} />
-          <Route path="/camera-rental/:id" element={<CameraRentalDetail />} />
-          <Route path="/camera-rentals/:id" element={<CameraRentalDetail />} />
           <Route path="/refund-policy" element={<RefundPolicy />} />
           <Route path="/contract" element={<Contract />} />
 
@@ -138,8 +129,6 @@ function App() {
           <Route path="website/about-images" element={<AdminWebsiteImages defaultPage="ABOUT" />} />
           <Route path="website/gallery-images" element={<AdminWebsiteImages defaultPage="GALLERY" />} />
           <Route path="banners" element={<AdminBanners />} />
-          <Route path="camera-rentals" element={<AdminCameraRentals />} />
-          <Route path="camera-rentals/create" element={<AdminCameraRentals defaultOpenAdd />} />
           <Route path="holidays" element={<AdminHolidays />} />
         </Route>
         {/* TRANG BẢO TRÌ (truy cập trực tiếp qua URL) */}

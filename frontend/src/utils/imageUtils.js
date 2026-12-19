@@ -207,6 +207,24 @@ const getBackendBaseUrl = () => {
 };
 
 /**
+ * Tạo đường dẫn chia sẻ album có thẻ Open Graph động (hiển thị ảnh nổi bật & tiêu đề album
+ * khi dán lên Facebook, Zalo, Messenger). Tự động đính kèm phiên bản ?v= để tránh Facebook cache ảnh cũ.
+ * Nếu cấu hình VITE_SHARE_BASE_URL (kèm rewrite /share/galleries/* trên hosting), sẽ ưu tiên dùng domain chính.
+ */
+export const buildGalleryShareUrl = (galleryOrId) => {
+  const id = typeof galleryOrId === "string" ? galleryOrId : galleryOrId?._id;
+  if (!id) return "";
+  const configuredBase = String(import.meta.env.VITE_SHARE_BASE_URL || "").trim().replace(/\/+$/, "");
+  const baseUrl = configuredBase || getBackendBaseUrl();
+  const updatedAt =
+    typeof galleryOrId === "object" && galleryOrId?.updatedAt
+      ? new Date(galleryOrId.updatedAt).getTime()
+      : null;
+  const versionQuery = Number.isFinite(updatedAt) && updatedAt > 0 ? `?v=${updatedAt}` : "";
+  return `${baseUrl}/share/galleries/${encodeURIComponent(id)}${versionQuery}`;
+};
+
+/**
  * Chuẩn hóa và tối ưu URL hình ảnh (Local upload, Server, Google Drive)
  */
 export const formatImageUrl = (url, size = "s2560") => {

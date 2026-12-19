@@ -18,6 +18,7 @@ import {
   Col,
   Card,
   Tooltip,
+  Alert,
 } from "antd";
 import {
   PlusOutlined,
@@ -31,6 +32,9 @@ import {
   PictureOutlined,
   MenuOutlined,
   InfoCircleOutlined,
+  ShareAltOutlined,
+  FacebookOutlined,
+  CopyOutlined,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
@@ -38,6 +42,7 @@ import {
   FALLBACK_GALLERY_IMAGE,
   getGalleryImageUrl,
   getImageErrorHandler,
+  buildGalleryShareUrl,
 } from "../../utils/imageUtils";
 import {
   DndContext,
@@ -143,6 +148,7 @@ const AdminGalleries = () => {
   const [categoryFilter, setCategoryFilter] = useState([]);
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [categories, setCategories] = useState([]);
+  const [shareTarget, setShareTarget] = useState(null);
 
   useEffect(() => {
     fetchCategories();
@@ -293,6 +299,24 @@ const AdminGalleries = () => {
     });
   };
 
+  const handleCopyShareLink = async (gallery) => {
+    const shareUrl = buildGalleryShareUrl(gallery);
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      message.success("Đã sao chép link chia sẻ album kèm ảnh nổi bật!");
+    } catch {
+      message.warning("Trình duyệt không hỗ trợ sao chép tự động, vui lòng copy trực tiếp ô bên dưới.");
+    }
+  };
+
+  const handleShareToFacebook = (gallery) => {
+    const shareUrl = buildGalleryShareUrl(gallery);
+    if (!shareUrl) return;
+    const fbSharer = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`;
+    window.open(fbSharer, "_blank", "noopener,noreferrer,width=680,height=640");
+  };
+
   const totalCount = Array.isArray(galleries) ? galleries.length : 0;
   const activeCount = Array.isArray(galleries)
     ? galleries.filter((g) => g?.is_active).length
@@ -432,9 +456,19 @@ const AdminGalleries = () => {
       title: "THAO TÁC",
       key: "action",
       align: "right",
-      width: 260,
+      width: 340,
       render: (_, record) => (
         <Space>
+          <Tooltip title="Chia sẻ album lên Facebook / Zalo kèm ảnh nổi bật">
+            <Button
+              icon={<ShareAltOutlined />}
+              onClick={() => setShareTarget(record)}
+              style={{ color: "#1877F2", borderColor: "#1877F2" }}
+            >
+              Chia sẻ
+            </Button>
+          </Tooltip>
+
           <Button
             icon={<EyeOutlined />}
             onClick={() => window.open(`/galleries/${record._id}`, "_blank")}
@@ -658,6 +692,134 @@ const AdminGalleries = () => {
           </SortableContext>
         </DndContext>
       </Card>
+
+      {/* Modal Chia sẻ Album lên Facebook / Zalo kèm ảnh nổi bật */}
+      <Modal
+        open={Boolean(shareTarget)}
+        onCancel={() => setShareTarget(null)}
+        title={
+          <Space>
+            <ShareAltOutlined style={{ color: "#BFA16A" }} />
+            <span>Chia sẻ Album lên Facebook / Zalo</span>
+          </Space>
+        }
+        footer={[
+          <Button key="close" onClick={() => setShareTarget(null)}>
+            Đóng
+          </Button>,
+          <Button
+            key="copy"
+            icon={<CopyOutlined />}
+            onClick={() => handleCopyShareLink(shareTarget)}
+            style={{ borderColor: "#BFA16A", color: "#8B7045", fontWeight: 600 }}
+          >
+            Sao chép link
+          </Button>,
+          <Button
+            key="fb"
+            type="primary"
+            icon={<FacebookOutlined />}
+            onClick={() => handleShareToFacebook(shareTarget)}
+            disabled={!shareTarget?.is_active}
+            style={{ backgroundColor: "#1877F2", borderColor: "#1877F2", fontWeight: 600 }}
+          >
+            Chia sẻ lên Facebook
+          </Button>,
+        ]}
+        centered
+        width={560}
+      >
+        {shareTarget && (() => {
+          const shareUrl = buildGalleryShareUrl(shareTarget);
+          const coverUrl = getGalleryImageUrl(shareTarget, "cover", FALLBACK_GALLERY_IMAGE);
+          const catSlug = typeof shareTarget.category === "object" ? shareTarget.category?.slug : shareTarget.category;
+          const catObj = categories.find((c) => c.slug === catSlug);
+          const catLabel = catObj?.name || catSlug || "Album ảnh";
+          const previewDesc =
+            shareTarget.description?.trim() ||
+            `Album ${catLabel}${shareTarget.location ? ` tại ${shareTarget.location}` : ""} – Thực hiện bởi Cao Hiển Studio.`;
+
+          return (
+            <div style={{ paddingTop: 6 }}>
+              {!shareTarget.is_active && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 14 }}
+                  message="Album này đang ở trạng thái ĐÃ ẨN"
+                  description="Hãy bấm nút Hiện trên bảng danh sách trước khi chia sẻ để Facebook/Zalo và khách hàng xem được ảnh nổi bật của album."
+                />
+              )}
+
+              {/* Thẻ mô phỏng hiển thị khi dán lên Facebook */}
+              <div
+                style={{
+                  border: "1px solid #E8DED2",
+                  borderRadius: 10,
+                  overflow: "hidden",
+                  background: "#FAF7F2",
+                  marginBottom: 16,
+                }}
+              >
+                <div style={{ width: "100%", height: 240, overflow: "hidden", background: "#1a1a1a" }}>
+                  <img
+                    src={coverUrl}
+                    alt={shareTarget.title}
+                    onError={getImageErrorHandler(FALLBACK_GALLERY_IMAGE)}
+                    style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                  />
+                </div>
+                <div style={{ padding: "12px 16px", background: "#fff", borderTop: "1px solid #E8DED2" }}>
+                  <div style={{ fontSize: 11, color: "#8c8c8c", letterSpacing: "0.5px", textTransform: "uppercase" }}>
+                    CAOHIENSTUDIO.VN
+                  </div>
+                  <div style={{ fontSize: 15, fontWeight: 700, color: "#1F1F1F", marginTop: 2 }}>
+                    {shareTarget.title} | Cao Hiển Studio
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 12.5,
+                      color: "#595959",
+                      marginTop: 4,
+                      display: "-webkit-box",
+                      WebkitLineClamp: 2,
+                      WebkitBoxOrient: "vertical",
+                      overflow: "hidden",
+                    }}
+                  >
+                    {previewDesc}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ marginBottom: 12 }}>
+                <Text strong style={{ fontSize: 12.5, display: "block", marginBottom: 6 }}>
+                  Link chia sẻ hiển thị ảnh nổi bật của album:
+                </Text>
+                <Space.Compact style={{ width: "100%" }}>
+                  <Input value={shareUrl} readOnly />
+                  <Tooltip title="Sao chép link chia sẻ">
+                    <Button icon={<CopyOutlined />} onClick={() => handleCopyShareLink(shareTarget)} />
+                  </Tooltip>
+                </Space.Compact>
+              </div>
+
+              <div style={{ fontSize: 12, color: "#666", lineHeight: 1.6 }}>
+                💡 Dùng link chia sẻ ở trên (hoặc nút <strong>Chia sẻ lên Facebook</strong>) để bài viết luôn hiển thị đúng{" "}
+                <strong>ảnh nổi bật &amp; tiêu đề album</strong> thay vì logo mặc định của website. Khi người xem bấm vào bài viết sẽ mở thẳng trang album.{" "}
+                <a
+                  href={`https://developers.facebook.com/tools/debug/?q=${encodeURIComponent(shareUrl)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: "#BFA16A", fontWeight: 600 }}
+                >
+                  Kiểm tra trên Facebook Debugger →
+                </a>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
     </div>
   );
 };

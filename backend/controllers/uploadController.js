@@ -87,14 +87,17 @@ exports.proxyDriveImage = async (req, res) => {
       return res.status(404).send("Image not found");
     }
 
+    const arrayBuffer = await response.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
     res.set({
       "Content-Type": response.headers.get("content-type") || "image/jpeg",
+      "Content-Length": String(buffer.length),
       "Cache-Control": "public, max-age=86400, immutable",
       "Access-Control-Allow-Origin": "*",
     });
 
-    const arrayBuffer = await response.arrayBuffer();
-    return res.send(Buffer.from(arrayBuffer));
+    return res.send(buffer);
   } catch (error) {
     console.error("Proxy drive image error:", error.message);
     return res.status(500).send("Proxy error");

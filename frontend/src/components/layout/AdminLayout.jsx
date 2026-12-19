@@ -10,7 +10,6 @@ import Logo from "../Logo";
 import {
   DashboardOutlined,
   UserOutlined,
-  CameraOutlined,
   SolutionOutlined,
   AppstoreOutlined,
   ShoppingCartOutlined,
@@ -185,15 +184,6 @@ const AdminLayout = () => {
         { key: "/admin/services", label: "Danh sách dịch vụ" },
         { key: "/admin/services/add", label: "Thêm dịch vụ" },
         { key: "/admin/categories/service", label: "Quản lý danh mục" },
-      ],
-    },
-    {
-      key: "/admin/camera-rentals",
-      icon: <CameraOutlined />,
-      label: "Thuê máy ảnh",
-      children: [
-        { key: "/admin/camera-rentals", label: "Danh sách máy ảnh" },
-        { key: "/admin/camera-rentals/create", label: "Thêm máy ảnh" },
       ],
     },
     {

@@ -99,13 +99,13 @@ const AdminDashboard = () => {
       title: "KHÁCH HÀNG",
       dataIndex: "customer_id",
       key: "customer_id",
-      render: (customer) => (
+      render: (customer, record) => (
         <div>
           <div style={{ fontWeight: 600, color: "#262626" }}>
-            {customer?.full_name || "Khách hàng"}
+            {record?.customer_full_name || customer?.full_name || "Khách hàng"}
           </div>
           <div style={{ fontSize: 12, color: "#8c8c8c" }}>
-            {customer?.phone || customer?.email || ""}
+            {record?.customer_phone || customer?.phone || record?.customer_email || customer?.email || ""}
           </div>
         </div>
       ),

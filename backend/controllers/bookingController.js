@@ -1120,12 +1120,16 @@ exports.confirmContract = async (req, res) => {
 // ADMIN FUNCTIONS
 // ==========================================
 
-// Admin tạo đơn đặt lịch hộ khách hàng, có thể chọn khách cũ hoặc tạo khách tạm.
+// Admin tạo đơn đặt lịch hộ khách hàng, đồng bộ đầy đủ luồng đặt lịch, phụ thu OSRM, hợp đồng và thanh toán cọc.
 exports.createBookingForAdmin = async (req, res) => {
   try {
     const {
       customer_id,
+      customer_full_name,
+      customer_email,
+      customer_phone,
       service_id,
+      service_ids,
       original_service_ids,
       extra_service_ids,
       assigned_staff_ids,
@@ -1138,29 +1142,43 @@ exports.createBookingForAdmin = async (req, res) => {
       custom_end_time,
       schedule_note,
       use_custom_time_on_contract,
+      // Location & 7-tier OSRM travel pricing fields
       location,
+      travel_destination_id,
+      destination_id,
+      travel_destination_coordinates,
+      destination_coordinates,
+      travel_distance_km,
+      travel_surcharge_amount,
+      travel_surcharge_status,
+      travel_pricing_source,
+      // Notes & contract fields
       note,
-      total_amount,
-      paid_amount,
-      status,
+      contract_note,
       contract_type,
+      // Finance & 4+1 status fields
+      total_amount,
+      deposit_amount,
+      paid_amount,
+      payment_method,
+      payment_note,
+      status,
       start_time,
-      end_time,
-    } = req.body;
-
-    // Phần decode customer từ body
-    const {
-      customer_full_name,
-      customer_email,
-      customer_phone,
     } = req.body;
 
     const effectiveShootDate = shoot_date || (start_time ? moment(start_time).utcOffset(7).format("YYYY-MM-DD") : null);
     const effectiveShootingType = shooting_type || "STUDIO";
     const effectiveShootingSession = shooting_session || (start_time && moment(start_time).utcOffset(7).hour() >= 12 ? "AFTERNOON" : "MORNING");
 
-    if (!service_id) {
-      return res.status(400).json({ message: "Vui lòng chọn gói dịch vụ" });
+    const requestedMainIds = [
+      ...(Array.isArray(service_ids) ? service_ids : []),
+      ...(Array.isArray(original_service_ids) ? original_service_ids : []),
+      ...(service_id ? [service_id] : []),
+    ];
+    const adminMainIds = [...new Set(requestedMainIds.map((id) => String(id || "")).filter(Boolean))];
+
+    if (adminMainIds.length === 0) {
+      return res.status(400).json({ message: "Vui lòng chọn ít nhất 1 gói dịch vụ chính" });
     }
     if (!effectiveShootDate) {
       return res.status(400).json({ message: "Vui lòng chọn ngày chụp (shoot_date)" });
@@ -1171,18 +1189,18 @@ exports.createBookingForAdmin = async (req, res) => {
     if (!VALID_SHOOTING_SESSIONS.includes(effectiveShootingSession)) {
       return res.status(400).json({ message: "Buổi chụp không hợp lệ" });
     }
-    if (effectiveShootingType === "OUTDOOR" && !location) {
+    const trimmedLocation = String(location || "").trim();
+    if (effectiveShootingType === "OUTDOOR" && !trimmedLocation) {
       return res.status(400).json({ message: "Vui lòng nhập địa điểm chụp ngoại cảnh" });
-    }
-
-    const service = await Service.findById(service_id);
-    if (!service) {
-      return res.status(404).json({ message: "Không tìm thấy gói dịch vụ" });
     }
 
     // Tính start/end từ ngày + buổi + giờ tùy chỉnh (nếu có)
     let startDate, endDate, isCustomScheduleTime = false;
     try {
+      const parsedShootDate = moment.utc(effectiveShootDate, "YYYY-MM-DD", true);
+      if (!parsedShootDate.isValid()) {
+        return res.status(400).json({ message: "Ngày chụp không hợp lệ." });
+      }
       const times = getSessionTimes(
         effectiveShootDate,
         effectiveShootingSession,
@@ -1198,22 +1216,23 @@ exports.createBookingForAdmin = async (req, res) => {
 
     await markExpiredPendingBookings();
 
-
-
-
     let customer = null;
+    const normalizedInputName = String(customer_full_name || "").trim();
+    const normalizedInputEmail = String(customer_email || "").trim().toLowerCase();
+    const normalizedInputPhone = String(customer_phone || "").trim();
 
-    // Admin chọn customer có sẵn.
+    if (normalizedInputEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedInputEmail)) {
+      return res.status(400).json({ message: "Email khách hàng không hợp lệ" });
+    }
+
+    // Admin chọn customer có sẵn hoặc tạo tài khoản khách tạm.
     if (customer_id) {
       customer = await User.findOne({ _id: customer_id, role: "CUSTOMER" });
       if (!customer) {
         return res.status(404).json({ message: "Không tìm thấy tài khoản khách hàng đã chọn" });
       }
     } else {
-      const normalizedEmail = customer_email?.trim()?.toLowerCase();
-      const normalizedPhone = customer_phone?.trim();
-
-      if (!customer_full_name || (!normalizedEmail && !normalizedPhone)) {
+      if (!normalizedInputName || (!normalizedInputEmail && !normalizedInputPhone)) {
         return res.status(400).json({
           message: "Vui lòng nhập họ tên và ít nhất email hoặc số điện thoại khách hàng",
         });
@@ -1221,8 +1240,8 @@ exports.createBookingForAdmin = async (req, res) => {
 
       const existedUser = await User.findOne({
         $or: [
-          ...(normalizedEmail ? [{ email: normalizedEmail }] : []),
-          ...(normalizedPhone ? [{ phone: normalizedPhone }] : []),
+          ...(normalizedInputEmail ? [{ email: normalizedInputEmail }] : []),
+          ...(normalizedInputPhone ? [{ phone: normalizedInputPhone }] : []),
         ],
       });
 
@@ -1236,11 +1255,11 @@ exports.createBookingForAdmin = async (req, res) => {
       } else {
         const generatedPassword = crypto.randomBytes(8).toString("hex");
         const password_hash = await bcrypt.hash(generatedPassword, 10);
-        const finalEmail = normalizedEmail || generateGuestEmailFromPhone(normalizedPhone);
+        const finalEmail = normalizedInputEmail || generateGuestEmailFromPhone(normalizedInputPhone);
         customer = await User.create({
-          full_name: customer_full_name,
+          full_name: normalizedInputName,
           email: finalEmail,
-          phone: normalizedPhone,
+          phone: normalizedInputPhone,
           password_hash,
           role: "CUSTOMER",
           is_active: true,
@@ -1248,8 +1267,14 @@ exports.createBookingForAdmin = async (req, res) => {
       }
     }
 
+    const effectiveCustomerEmail = (normalizedInputEmail || customer.email || "").trim().toLowerCase();
+    const isRealCustomerEmail = Boolean(effectiveCustomerEmail && !effectiveCustomerEmail.endsWith("@caohienstudio.local"));
+
     const activeBooking = await Booking.findOne({
-      customer_id: customer._id,
+      $or: [
+        { customer_id: customer._id },
+        ...(isRealCustomerEmail ? [{ customer_email: effectiveCustomerEmail }] : []),
+      ],
       status: { $in: ["REQUESTED", "CONTRACT_SENT", "WAITING_PAYMENT", "CONFIRMED", "IN_PROGRESS", "PENDING", "DEPOSITED"] },
     });
 
@@ -1261,53 +1286,158 @@ exports.createBookingForAdmin = async (req, res) => {
       });
     }
 
-    const adminMainIds = [...new Set([
-      service_id,
-      ...(Array.isArray(original_service_ids) ? original_service_ids : []),
-    ].map((id) => String(id || "")).filter(Boolean))];
     const adminMainIdSet = new Set(adminMainIds);
     const adminAddonIds = Array.isArray(extra_service_ids)
       ? [...new Set(extra_service_ids.map((id) => String(id || "")).filter((id) => id && !adminMainIdSet.has(id)))]
       : [];
-    const adminMainServices = await Service.find({ _id: { $in: adminMainIds } });
-    if (adminMainServices.length !== adminMainIds.length) {
+
+    const foundMainServices = await Service.find({ _id: { $in: adminMainIds } });
+    if (foundMainServices.length !== adminMainIds.length) {
       return res.status(404).json({ message: "Một hoặc nhiều gói dịch vụ chính không tồn tại" });
     }
+    const mainServiceById = new Map(foundMainServices.map((item) => [String(item._id), item]));
+    const orderedMainServices = adminMainIds.map((id) => mainServiceById.get(id));
+    const primaryService = orderedMainServices[0];
+
     const adminAddonServices = adminAddonIds.length > 0
       ? await Service.find({ _id: { $in: adminAddonIds } })
       : [];
     if (adminAddonServices.length !== adminAddonIds.length) {
       return res.status(400).json({ message: "Một hoặc nhiều gói đi kèm không tồn tại" });
     }
-    const calculatedTotalAmount = adminMainServices.reduce((sum, item) => sum + Number(item.base_price || 0), 0) +
-      adminAddonServices.reduce((sum, item) => sum + Number(item.base_price || 0), 0);
 
-    const finalTotalAmount = total_amount !== undefined && total_amount !== null
+    // Đồng bộ phụ thu di chuyển OSRM / 7 bậc giống updateBookingInfo & createBookingRequest
+    const rawDestId = String(travel_destination_id || destination_id || "").trim();
+    const rawDestCoords = travel_destination_coordinates || destination_coordinates || null;
+    const normalizedDestCoords = rawDestCoords && Number.isFinite(Number(rawDestCoords.lat)) && Number.isFinite(Number(rawDestCoords.lon))
+      ? { lat: Number(rawDestCoords.lat), lon: Number(rawDestCoords.lon) }
+      : { lat: null, lon: null };
+
+    let travelFields = {
+      travel_destination_id: "",
+      travel_distance_km: 0,
+      travel_surcharge_amount: 0,
+      travel_surcharge_status: "NOT_APPLICABLE",
+      travel_pricing_source: "NOT_APPLICABLE",
+      travel_origin_label: "",
+      travel_origin_coordinates: { lat: null, lon: null },
+      travel_destination_coordinates: { lat: null, lon: null },
+    };
+
+    if (effectiveShootingType === "OUTDOOR") {
+      let resolvedSurchargeAmount = 0;
+      let resolvedDistanceKm =
+        travel_distance_km !== undefined && travel_distance_km !== null && travel_distance_km !== ""
+          ? Number(travel_distance_km)
+          : null;
+      let resolvedPricingSource = String(travel_pricing_source || "").trim();
+      let resolvedSurchargeStatus = travel_surcharge_status;
+
+      if (travel_surcharge_amount !== undefined && travel_surcharge_amount !== null && travel_surcharge_amount !== "") {
+        resolvedSurchargeAmount = Number(travel_surcharge_amount);
+        if (!Number.isFinite(resolvedSurchargeAmount) || resolvedSurchargeAmount < 0) {
+          return res.status(400).json({ message: "Phụ thu di chuyển không hợp lệ." });
+        }
+      } else if (rawDestId || (normalizedDestCoords.lat !== null && normalizedDestCoords.lon !== null)) {
+        try {
+          const estimate = await calculateTravelEstimate({
+            destinationId: rawDestId || undefined,
+            destinationCoordinates: normalizedDestCoords.lat !== null ? normalizedDestCoords : undefined,
+            hasCustomLocation: Boolean(trimmedLocation),
+          });
+          resolvedSurchargeAmount = estimate.requiresQuote ? 0 : Number(estimate.surchargeAmount || 0);
+          if (resolvedDistanceKm === null && estimate.distanceKm !== null) {
+            resolvedDistanceKm = estimate.distanceKm;
+          }
+          if (!resolvedPricingSource) resolvedPricingSource = estimate.source || "";
+          if (!resolvedSurchargeStatus) resolvedSurchargeStatus = estimate.status;
+        } catch {
+          resolvedSurchargeAmount = 0;
+        }
+      }
+
+      if (resolvedDistanceKm !== null && (!Number.isFinite(resolvedDistanceKm) || resolvedDistanceKm < 0)) {
+        return res.status(400).json({ message: "Khoảng cách di chuyển không hợp lệ." });
+      }
+
+      if (resolvedSurchargeStatus !== undefined && resolvedSurchargeStatus !== "") {
+        if (!["NOT_APPLICABLE", "ESTIMATED", "QUOTE_REQUIRED"].includes(resolvedSurchargeStatus)) {
+          return res.status(400).json({ message: "Trạng thái phụ thu di chuyển không hợp lệ." });
+        }
+        if (resolvedSurchargeStatus === "QUOTE_REQUIRED" || resolvedSurchargeStatus === "NOT_APPLICABLE") {
+          resolvedSurchargeAmount = 0;
+        }
+      } else {
+        resolvedSurchargeStatus = resolvedSurchargeAmount > 0 ? "ESTIMATED" : "NOT_APPLICABLE";
+      }
+
+      travelFields = {
+        travel_destination_id: rawDestId,
+        travel_distance_km: resolvedDistanceKm,
+        travel_surcharge_amount: resolvedSurchargeAmount,
+        travel_surcharge_status: resolvedSurchargeStatus,
+        travel_pricing_source: resolvedPricingSource || (resolvedSurchargeAmount > 0 ? "MANUAL_ADMIN" : ""),
+        travel_origin_label: STUDIO_ORIGIN.label,
+        travel_origin_coordinates: { lat: STUDIO_ORIGIN.lat, lon: STUDIO_ORIGIN.lon },
+        travel_destination_coordinates: normalizedDestCoords,
+      };
+    }
+
+    const servicesTotalAmount =
+      orderedMainServices.reduce((sum, item) => sum + Number(item.base_price || 0), 0) +
+      adminAddonServices.reduce((sum, item) => sum + Number(item.base_price || 0), 0);
+    const calculatedTotalAmount = servicesTotalAmount + Number(travelFields.travel_surcharge_amount || 0);
+
+    const finalTotalAmount = total_amount !== undefined && total_amount !== null && total_amount !== ""
       ? Number(total_amount)
       : calculatedTotalAmount;
 
-    if (finalTotalAmount < 0) {
+    if (!Number.isFinite(finalTotalAmount) || finalTotalAmount < 0) {
       return res.status(400).json({ message: "Tổng tiền không hợp lệ" });
     }
 
     const depositPercent = 30;
-    const depositAmount = paid_amount !== undefined && paid_amount !== null
-      ? Number(paid_amount)
-      : Math.round(finalTotalAmount * depositPercent / 100);
+    const defaultDepositAmount = Math.round((finalTotalAmount * depositPercent) / 100);
+    const hasExplicitDeposit = deposit_amount !== undefined && deposit_amount !== null && deposit_amount !== "";
+    const hasExplicitPaid = paid_amount !== undefined && paid_amount !== null && paid_amount !== "";
+    const finalDepositAmount = hasExplicitDeposit
+      ? Number(deposit_amount)
+      : defaultDepositAmount;
 
-    const finalLocation = location || (effectiveShootingType === "STUDIO" ? STUDIO_LOCATION : "");
+    if (!Number.isFinite(finalDepositAmount) || finalDepositAmount < 0) {
+      return res.status(400).json({ message: "Tiền cọc quy định không hợp lệ" });
+    }
+    if (finalDepositAmount > finalTotalAmount) {
+      return res.status(400).json({ message: "Tiền cọc quy định không được lớn hơn tổng tiền đơn hàng" });
+    }
+
+    const finalLocation = effectiveShootingType === "STUDIO" ? STUDIO_LOCATION : trimmedLocation;
     const targetStatus = ["REQUESTED", "CONFIRMED"].includes(status) ? status : "REQUESTED";
     const isConfirmed = targetStatus === "CONFIRMED";
-    const contractToken = isConfirmed ? crypto.randomBytes(32).toString("hex") : undefined;
+
+    let confirmedPaidAmount = 0;
+    let normalizedPaymentMethod = "CASH";
+    if (isConfirmed) {
+      confirmedPaidAmount = hasExplicitPaid ? Number(paid_amount) : finalDepositAmount;
+      if (!Number.isFinite(confirmedPaidAmount) || (finalTotalAmount > 0 && confirmedPaidAmount <= 0)) {
+        return res.status(400).json({ message: "Số tiền khách đã thanh toán phải lớn hơn 0 khi chốt lịch (CONFIRMED)" });
+      }
+      if (payment_method && !["CASH", "TRANSFER", "MANUAL"].includes(payment_method)) {
+        return res.status(400).json({ message: "Phương thức thanh toán không hợp lệ. Chọn CASH hoặc TRANSFER." });
+      }
+      normalizedPaymentMethod = ["CASH", "TRANSFER"].includes(payment_method) ? payment_method : "CASH";
+    }
+
+    const contractToken = isConfirmed ? crypto.randomBytes(24).toString("hex") : undefined;
     const contractTemplateSelection = await resolveContractTemplateSelection(contract_type);
 
     const bookingPayload = {
       customer_id: customer._id,
-      customer_full_name: String(customer_full_name || customer.full_name || "").trim(),
-      customer_email: String(customer_email || customer.email || "").trim().toLowerCase(),
-      customer_phone: String(customer_phone || customer.phone || "").trim(),
-      service_id: service._id,
-      original_service_ids: adminMainIds,
+      customer_full_name: normalizedInputName || customer.full_name || "",
+      customer_email: effectiveCustomerEmail,
+      customer_phone: normalizedInputPhone || customer.phone || "",
+      service_id: primaryService._id,
+      original_service_ids: orderedMainServices.map((item) => item._id),
       assigned_staff_ids: assigned_staff_ids || [],
       extra_service_ids: adminAddonIds,
       external_staff: external_staff || [],
@@ -1319,10 +1449,12 @@ exports.createBookingForAdmin = async (req, res) => {
       schedule_note: String(schedule_note || "").trim(),
       use_custom_time_on_contract: Boolean(use_custom_time_on_contract || effectiveShootingSession === "CUSTOM"),
       location: finalLocation,
-      note,
+      ...travelFields,
+      note: String(note || "").trim(),
+      contract_note: String(contract_note || "").trim(),
       total_amount: finalTotalAmount,
       deposit_percent: depositPercent,
-      deposit_amount: depositAmount,
+      deposit_amount: finalDepositAmount,
       status: targetStatus,
       ...contractTemplateSelection,
       ...(isConfirmed ? {
@@ -1334,19 +1466,26 @@ exports.createBookingForAdmin = async (req, res) => {
 
     const booking = await Booking.create(bookingPayload);
     let payment = null;
+    let contractLink = null;
+    let qrCodeDataUrl = null;
+    let pdfUrl = null;
 
     if (isConfirmed) {
-      payment = await Payment.create({
-        reference_id: booking._id,
-        reference_type: "BOOKING",
-        customer_id: customer._id,
-        amount: depositAmount,
-        payment_method: "MANUAL",
-        status: "SUCCESS",
-        paid_at: new Date(),
-      });
+      if (confirmedPaidAmount > 0) {
+        const paymentType = finalTotalAmount > 0 && confirmedPaidAmount >= finalTotalAmount ? "FULL" : "DEPOSIT";
+        payment = await Payment.create({
+          reference_id: booking._id,
+          reference_type: "BOOKING",
+          amount: confirmedPaidAmount,
+          payment_method: normalizedPaymentMethod,
+          payment_type: paymentType,
+          payment_note: String(payment_note || "").trim() || "Admin ghi nhận thanh toán khi tạo đơn đặt hộ",
+          status: "SUCCESS",
+          paid_at: new Date(),
+        });
+      }
 
-      // Tạo PDF theo template đang hoạt động cho đơn đã CONFIRMED.
+      // Tạo PDF theo mẫu hợp đồng đã chọn cho đơn đã CONFIRMED.
       try {
         const contractBooking = await Booking.findById(booking._id)
           .populate("customer_id", "full_name email phone")
@@ -1354,10 +1493,26 @@ exports.createBookingForAdmin = async (req, res) => {
           .populate("service_id", "name base_price")
           .populate("extra_service_ids", "name base_price");
         const generated = await generateBookingContractPdf(contractBooking);
-        const uploaded = await uploadBookingContractPdf(generated.buffer, String(booking._id).slice(-8).toUpperCase());
+        const bookingCode = String(booking._id).slice(-8).toUpperCase();
+        const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
         booking.contract_file_url = uploaded.secure_url;
-        booking.contract_original_name = `Hop-dong-${String(booking._id).slice(-8).toUpperCase()}.pdf`;
+        booking.contract_original_name = `Hop-dong-${bookingCode}.pdf`;
         await booking.save();
+
+        const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+        contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
+        qrCodeDataUrl = await generateQrDataUrl(contractLink);
+        pdfUrl = buildContractPdfApiUrl(req, booking);
+
+        // Gửi email xác nhận cọc & hợp đồng nếu khách có email thật
+        if (isRealCustomerEmail) {
+          mailService.sendDepositConfirmedEmail(contractBooking, getBookingCustomer(contractBooking), {
+            contractLink,
+            pdfUrl: buildContractPdfApiUrl(req, booking, { download: true }),
+            payment_method: normalizedPaymentMethod,
+            confirmedAmount: confirmedPaidAmount,
+          }).catch((mailErr) => console.error("[createBookingForAdmin] Lỗi gửi mail xác nhận:", mailErr.message));
+        }
       } catch (pdfErr) {
         console.error("[createBookingForAdmin] Lỗi sinh PDF:", pdfErr.message);
       }
@@ -1365,15 +1520,23 @@ exports.createBookingForAdmin = async (req, res) => {
 
     const populatedBooking = await Booking.findById(booking._id)
       .populate("customer_id", "full_name email phone")
-      .populate("original_service_ids", "name base_price").populate("service_id", "name thumbnail base_price")
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name thumbnail base_price")
       .populate("extra_service_ids", "name base_price")
       .populate("assigned_staff_ids", "full_name email phone");
 
     return res.status(201).json({
-      message: "Admin tạo đơn đặt lịch thành công",
+      message: isConfirmed
+        ? "Tạo đơn & chốt lịch thành công!"
+        : "Admin tạo đơn đặt lịch thành công",
       booking: populatedBooking,
       payment,
       customer,
+      ...(isConfirmed ? {
+        contract_link: contractLink,
+        qr_code: qrCodeDataUrl,
+        pdf_url: pdfUrl,
+      } : {}),
     });
   } catch (error) {
     console.error("Admin create booking error:", error);
@@ -2320,6 +2483,144 @@ exports.previewContractPdfFromTemplate = async (req, res) => {
   } catch (error) {
     console.error("Preview contract PDF error:", error);
     return res.status(error.statusCode || 500).json({ message: error.message || "Không thể xem trước hợp đồng" });
+  }
+};
+
+/**
+ * [POST] /api/bookings/admin/preview-draft-contract-pdf
+ * Admin xem trước hợp đồng PDF ngay trên trang Tạo đơn đặt hộ trước khi lưu vào DB.
+ * Không ghi DB và không upload Cloudinary.
+ */
+exports.previewDraftContractPdf = async (req, res) => {
+  try {
+    const {
+      customer_full_name,
+      customer_email,
+      customer_phone,
+      service_id,
+      service_ids,
+      original_service_ids,
+      extra_service_ids,
+      shoot_date,
+      shooting_type,
+      shooting_session,
+      custom_start_time,
+      custom_end_time,
+      use_custom_time_on_contract,
+      location,
+      travel_surcharge_amount,
+      travel_surcharge_status,
+      total_amount,
+      deposit_amount,
+      contract_note,
+      contract_type,
+    } = req.body || {};
+
+    const requestedMainIds = [
+      ...(Array.isArray(service_ids) ? service_ids : []),
+      ...(Array.isArray(original_service_ids) ? original_service_ids : []),
+      ...(service_id ? [service_id] : []),
+    ];
+    const mainIds = [...new Set(requestedMainIds.map((id) => String(id || "")).filter(Boolean))];
+    if (mainIds.length === 0) {
+      return res.status(400).json({ message: "Vui lòng chọn ít nhất 1 gói dịch vụ chính để xem trước hợp đồng." });
+    }
+    if (!shoot_date || !moment.utc(shoot_date, "YYYY-MM-DD", true).isValid()) {
+      return res.status(400).json({ message: "Vui lòng chọn ngày chụp hợp lệ để xem trước hợp đồng." });
+    }
+
+    const effectiveShootingType = shooting_type === "OUTDOOR" ? "OUTDOOR" : "STUDIO";
+    const effectiveSession = VALID_SHOOTING_SESSIONS.includes(shooting_session) ? shooting_session : "MORNING";
+
+    let startDate, endDate;
+    try {
+      const times = getSessionTimes(shoot_date, effectiveSession, custom_start_time, custom_end_time);
+      startDate = times.startDate;
+      endDate = times.endDate;
+    } catch (e) {
+      return res.status(400).json({ message: e.message });
+    }
+
+    const mainIdSet = new Set(mainIds);
+    const addonIds = Array.isArray(extra_service_ids)
+      ? [...new Set(extra_service_ids.map((id) => String(id || "")).filter((id) => id && !mainIdSet.has(id)))]
+      : [];
+
+    const foundMainServices = await Service.find({ _id: { $in: mainIds } }).select("name base_price").lean();
+    if (foundMainServices.length !== mainIds.length) {
+      return res.status(404).json({ message: "Một hoặc nhiều gói dịch vụ chính không tồn tại." });
+    }
+    const mainById = new Map(foundMainServices.map((s) => [String(s._id), s]));
+    const orderedMainServices = mainIds.map((id) => mainById.get(id));
+
+    const foundAddonServices = addonIds.length > 0
+      ? await Service.find({ _id: { $in: addonIds } }).select("name base_price").lean()
+      : [];
+    if (foundAddonServices.length !== addonIds.length) {
+      return res.status(400).json({ message: "Một hoặc nhiều gói đi kèm không tồn tại." });
+    }
+
+    const travelSurcharge = effectiveShootingType === "STUDIO"
+      ? 0
+      : Math.max(0, Number(travel_surcharge_amount || 0));
+    const travelStatus = effectiveShootingType === "STUDIO" || travelSurcharge === 0
+      ? "NOT_APPLICABLE"
+      : (["NOT_APPLICABLE", "ESTIMATED", "QUOTE_REQUIRED"].includes(travel_surcharge_status)
+        ? travel_surcharge_status
+        : "ESTIMATED");
+
+    const servicesTotal =
+      orderedMainServices.reduce((sum, s) => sum + Number(s.base_price || 0), 0) +
+      foundAddonServices.reduce((sum, s) => sum + Number(s.base_price || 0), 0);
+    const computedTotal = servicesTotal + travelSurcharge;
+    const finalTotal = total_amount !== undefined && total_amount !== null && total_amount !== ""
+      ? Number(total_amount)
+      : computedTotal;
+    if (!Number.isFinite(finalTotal) || finalTotal < 0) {
+      return res.status(400).json({ message: "Tổng tiền không hợp lệ." });
+    }
+
+    const finalDeposit = deposit_amount !== undefined && deposit_amount !== null && deposit_amount !== ""
+      ? Number(deposit_amount)
+      : Math.round((finalTotal * 30) / 100);
+    if (!Number.isFinite(finalDeposit) || finalDeposit < 0 || finalDeposit > finalTotal) {
+      return res.status(400).json({ message: "Tiền cọc không hợp lệ hoặc lớn hơn tổng giá trị đơn." });
+    }
+
+    const templateSelection = await resolveContractTemplateSelection(contract_type);
+    const draftBooking = {
+      _id: "BAN-NHAP",
+      customer_full_name: String(customer_full_name || "").trim(),
+      customer_email: String(customer_email || "").trim().toLowerCase(),
+      customer_phone: String(customer_phone || "").trim(),
+      service_id: orderedMainServices[0],
+      original_service_ids: orderedMainServices,
+      extra_service_ids: foundAddonServices,
+      shooting_type: effectiveShootingType,
+      shooting_session: effectiveSession,
+      start_time: startDate,
+      end_time: endDate,
+      use_custom_time_on_contract: Boolean(use_custom_time_on_contract || effectiveSession === "CUSTOM"),
+      location: effectiveShootingType === "STUDIO" ? STUDIO_LOCATION : String(location || "").trim(),
+      travel_surcharge_amount: travelSurcharge,
+      travel_surcharge_status: travelStatus,
+      total_amount: finalTotal,
+      deposit_percent: 30,
+      deposit_amount: finalDeposit,
+      contract_note: String(contract_note || "").trim(),
+      contract_sent_at: new Date(),
+      ...templateSelection,
+    };
+
+    const generated = await generateBookingContractPdf(draftBooking);
+    res.set("Content-Type", "application/pdf");
+    res.set("Content-Disposition", "inline; filename=contract-draft-preview.pdf");
+    return res.send(generated.buffer);
+  } catch (error) {
+    console.error("Preview draft contract PDF error:", error);
+    return res.status(error.statusCode || 500).json({
+      message: error.message || "Không thể xem trước hợp đồng",
+    });
   }
 };
 

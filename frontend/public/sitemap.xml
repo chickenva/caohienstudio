@@ -18,14 +18,6 @@
     <priority>0.9</priority>
   </url>
 
-  <!-- Cho thuê máy ảnh - Vĩnh Long -->
-  <url>
-    <loc>https://caohienstudio.vn/camera-rental</loc>
-    <lastmod>2026-09-30</lastmod>
-    <changefreq>weekly</changefreq>
-    <priority>0.9</priority>
-  </url>
-
   <!-- Thư viện ảnh -->
   <url>
     <loc>https://caohienstudio.vn/galleries</loc>
@@ -60,7 +52,7 @@
 
   <!-- FAQ -->
   <url>
-    <loc>https://caohienstudio.com/faq</loc>
+    <loc>https://caohienstudio.vn/faq</loc>
     <lastmod>2026-09-30</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.6</priority>
@@ -68,7 +60,7 @@
 
   <!-- Chính sách hoàn trả -->
   <url>
-    <loc>https://caohienstudio.com/refund-policy</loc>
+    <loc>https://caohienstudio.vn/refund-policy</loc>
     <lastmod>2026-09-30</lastmod>
     <changefreq>yearly</changefreq>
     <priority>0.3</priority>

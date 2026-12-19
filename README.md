@@ -1,6 +1,6 @@
 # Cao Hiển Studio — Hệ Thống Đặt Lịch Dịch Vụ & Quản Lý Studio Chụp Ảnh
 
-Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận hành của **Cao Hiển Studio** (Bến Tre và khu vực Đồng bằng Sông Cửu Long). Dự án bao gồm website đặt lịch, tham khảo dịch vụ dành cho khách hàng và cổng quản trị (Admin Dashboard) tối ưu cho việc điều phối nhân sự, hợp đồng, thiết bị và tài chính.
+Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận hành của **Cao Hiển Studio** (Bến Tre, Vĩnh Long và khu vực Đồng bằng Sông Cửu Long). Dự án bao gồm website đặt lịch, tham khảo dịch vụ dành cho khách hàng và cổng quản trị (Admin Dashboard) tối ưu cho việc điều phối lịch chụp, hợp đồng và thư viện ảnh.
 
 > **Đề tài Khóa Luận Tốt Nghiệp** — Ngành Công nghệ Thông tin, Chuyên ngành Kỹ thuật Phần mềm  
 > **Trường Đại học Sư phạm Kỹ thuật TP. Hồ Chí Minh (HCMUTE)**  
@@ -16,7 +16,7 @@ Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận 
 | **Tuần 1: Nghiệp vụ & Khảo sát ban đầu** | Khảo sát nhu cầu khách hàng cưới hỏi, phân loại gói chụp truyền thống, phóng sự, lễ tối/lạy công cô. Xây dựng bảng cự ly địa lý 5 bậc sơ bộ cho khu vực Tây Nam Bộ. | Hoàn thành |
 | **Tuần 2: Đối sánh thị trường & Lịch biểu** | Khảo sát đối sánh 4 studio (Gạo Nâu, HThao Studio, Ảnh Tiệc Vĩnh Long, Cao Hiển). Cải tiến giao diện chọn lịch có hiển thị ngày lễ, ngày âm lịch và ngày studio tạm nghỉ. | Hoàn thành |
 | **Tuần 3: Định tuyến OSRM & Phụ thu cự ly** | Chuẩn hóa bảng phụ thu di chuyển 7 bậc cự ly (0–30 km miễn phí đến trên 250 km báo phí riêng). Tích hợp OSRM Road Distance API tính tuyến thực tế từ Studio Bến Tre. Lưu nháp `sessionStorage` cho luồng đăng ký/đăng nhập/khách vãng lai. | Hoàn thành |
-| **Mở rộng tính năng Studio** | Thêm phân hệ cho thuê thiết bị/máy ảnh (`CameraRental`), quản lý Banner quảng cáo, chế độ bảo trì `SiteLock`, phân quyền `Super Admin`, đồng bộ ảnh Cloudinary & Google Drive API. | Hoàn thành |
+| **Mở rộng tính năng Studio** | Thêm quản lý Banner quảng cáo, chế độ bảo trì `SiteLock`, phân quyền `Super Admin`, đồng bộ ảnh Cloudinary & Google Drive API. | Hoàn thành |
 | **Tự động hóa Hợp đồng & Mail** | Biên tập và xuất hợp đồng PDF từ template DOCX/XLSX, tạo link/QR tra cứu đơn; quy trình xác nhận cọc tiền mặt / chuyển khoản thủ công; gửi OTP và thông báo qua Resend REST API. | Hoàn thành |
 
 ---
@@ -35,7 +35,6 @@ Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận 
   * **Đặt lịch không cần tài khoản (Guest Booking):** Cho phép khách gửi yêu cầu đặt lịch nhanh chóng thông qua xác thực mã OTP email an toàn.
   * **Lưu giữ phiên làm việc:** Dữ liệu đặt lịch được lưu trữ tạm trong `sessionStorage`, không bị mất khi khách chuyển sang luồng Đăng nhập/Đăng ký.
 * **Hợp đồng điện tử & Xem trước:** Khách hàng có thể truy cập liên kết xem hợp đồng dịch vụ đã sinh tự động dưới dạng PDF, chứa chi tiết quyền lợi, thời gian, điều khoản cọc và mã QR.
-* **Dịch vụ Thuê Thiết Bị / Máy Ảnh (Camera Rental):** Khách hàng có thể tham khảo danh sách máy ảnh, ống kính chuyên nghiệp cho thuê, kiểm tra tình trạng còn/hết và gửi yêu cầu thuê thiết bị.
 * **Hỗ trợ khách hàng đa kênh:**
   * **AI Chatbot (Google Gemini):** Trợ lý ảo tư vấn tự động các thắc mắc về gói dịch vụ, giá cả, thời gian làm việc 24/7.
   * **Zalo Floating Widget:** Nút liên hệ nhanh qua số Zalo chính thức của studio.
@@ -43,7 +42,7 @@ Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận 
 ---
 
 ### 2. Phân hệ Quản trị (Admin & Super Admin Dashboard)
-* **Bảng điều khiển (Dashboard):** Thống kê trực quan doanh thu, số lượng đơn theo tháng, tỷ lệ chuyển đổi và đơn hàng cần xử lý qua biểu đồ Recharts.
+* **Bảng điều khiển (Dashboard):** Thống kê trực quan số lượng đơn theo tháng, doanh thu đặt lịch, tiến độ và đơn hàng cần xử lý.
 * **Quản lý Đơn đặt lịch (Bookings Management):**
   * Theo dõi vòng đời đơn theo state machine:  
     `REQUESTED` ➔ `WAITING_PAYMENT` ➔ `CONFIRMED` ➔ `IN_PROGRESS` ➔ `COMPLETED` (hoặc `CANCELED`). `CONTRACT_SENT` được giữ làm alias để đọc các đơn cũ.
@@ -53,8 +52,7 @@ Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận 
   * Tạo đơn hộ cho khách gọi điện hoặc đến trực tiếp studio.
 * **Quản lý mẫu hợp đồng:** Tại mục riêng **Mẫu hợp đồng** trong menu Admin, tải lên file DOCX/XLSX và đặt tên mẫu. Có thể sửa tên, thay file trong một modal, tải file đã lưu hoặc xóa mẫu không còn được đơn hàng sử dụng. Tên mẫu được dùng trực tiếp làm lựa chọn khi tạo đơn. Thay file cập nhật mẫu hiện tại; hợp đồng PDF đã tạo vẫn được lưu riêng.
 * **Quản lý Dịch vụ & Gói chụp:** Thêm, sửa, xóa các gói chụp chính và gói phụ, thiết lập giá gốc, mô tả chi tiết và hình ảnh đại diện.
-* **Quản lý Bộ sưu tập & Hình ảnh:** Tải ảnh lên Cloudinary và đồng bộ Google Drive API, quản lý thư viện ảnh hiển thị trên toàn trang web.
-* **Quản lý Thiết bị cho thuê:** Danh mục máy ảnh, giá thuê theo ngày, thông số kỹ thuật và trạng thái khả dụng.
+* **Quản lý Bộ sưu tập & Hình ảnh:** Tải ảnh lên Cloudinary và đồng bộ Google Drive API, quản lý thư viện ảnh và chia sẻ album kèm ảnh nổi bật lên mạng xã hội.
 * **Quản lý Ngày nghỉ (Holidays):** Thiết lập lịch nghỉ lễ hoặc ngày studio tạm ngừng nhận chụp để hệ thống tự động khóa ngày trên lịch đặt hẹn của khách.
 * **Quản trị Tài khoản & Phân quyền (Super Admin):**
   * Quản lý danh sách tài khoản Admin, cấp quyền hoặc thu hồi tài khoản.
@@ -68,7 +66,6 @@ Hệ thống ứng dụng web chuyên nghiệp phục vụ hoạt động vận 
 * **Core:** React 19, JavaScript (ESNext), Vite 8
 * **Routing:** React Router v7
 * **UI Component Framework:** Ant Design (`antd` v6)
-* **Biểu đồ & Hiển thị:** Recharts
 * **Tương tác kéo thả:** `@dnd-kit/core`, `@dnd-kit/sortable`
 * **Xử lý ngày giờ:** Dayjs
 * **Giao tiếp API & Realtime:** Axios, Socket.io-client
@@ -100,7 +97,7 @@ caohienstudio/
 │   └── Bao_cao_use_case_trang_dat_lich.docx
 ├── backend/
 │   ├── config/                # Cấu hình kết nối MongoDB, biến môi trường
-│   ├── controllers/           # Xử lý logic nghiệp vụ (Booking, Service, Camera, Holiday...)
+│   ├── controllers/           # Xử lý logic nghiệp vụ (Booking, Service, Gallery, Holiday...)
 │   ├── middleware/            # Xác thực JWT, phân quyền Admin, upload file
 │   ├── models/                # Mongoose Models (Booking, User, Service, Holiday, SiteLock...)
 │   ├── routes/                # Định nghĩa toàn bộ REST API endpoints
@@ -116,7 +113,7 @@ caohienstudio/
     │   ├── pages/
     │   │   ├── admin/         # Các trang quản trị (Orders, Dashboard, Services, Holidays...)
     │   │   ├── auth/          # Đăng nhập, đăng ký, quên mật khẩu
-    │   │   ├── customer/      # Các trang khách hàng (Home, Booking, Confirm, CameraRental...)
+    │   │   ├── customer/      # Các trang khách hàng (Home, Booking, Confirm, Galleries...)
     │   │   └── policies/      # Điều khoản hợp đồng và chính sách hoàn/hủy cọc
     │   ├── utils/             # Dữ liệu phân vùng cự ly (shootingLocations.js), format tiền tệ
     │   ├── App.jsx            # Định nghĩa toàn bộ hệ thống Routes

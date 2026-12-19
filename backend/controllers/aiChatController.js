@@ -6,7 +6,6 @@
  */
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 const Service      = require("../models/Service");
-const User         = require("../models/User");
 const PublicGallery = require("../models/PublicGallery");
 
 // ==========================================
@@ -155,6 +154,7 @@ ${context.galleriesText}
 - Trả lời bằng **tiếng Việt**, thân thiện, chuyên nghiệp, tối đa 300 từ.
 - Dùng bullet points hoặc đánh số cho dễ đọc, kết hợp emoji phù hợp.
 - Ưu tiên tư vấn dựa trên thông tin dịch vụ, FAQ, Album và Hợp đồng của studio ở trên. KHÔNG bịa đặt giá hoặc thông tin không có.
+- Lưu ý quan trọng: Cao Hiển Studio KHÔNG cung cấp dịch vụ cho thuê máy ảnh, ống kính hay thiết bị quay chụp. Nếu khách hỏi thuê máy ảnh/thiết bị, hãy lịch sự thông báo studio hiện không cho thuê thiết bị và chỉ tập trung vào dịch vụ chụp ảnh, quay phim trọn gói.
 - Nếu câu hỏi ngoài phạm vi, lịch sự từ chối và hướng dẫn liên hệ studio.
 - Cuối câu trả lời, gợi ý khách hàng đặt lịch hoặc liên hệ: SĐT 0979 7676 02, Email caohienstudio@gmail.com`;
 }

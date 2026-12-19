@@ -90,6 +90,13 @@ router.post(
   bookingController.createBookingForAdmin,
 );
 
+// Admin xem trước hợp đồng PDF từ dữ liệu nháp trước khi tạo đơn
+router.post(
+  "/admin/preview-draft-contract-pdf",
+  verifyAdmin,
+  bookingController.previewDraftContractPdf,
+);
+
 // Admin gửi hợp đồng cho khách (chuyển sang WAITING_PAYMENT, tạo contract_token)
 router.post(
   "/:id/generate-contract-pdf",

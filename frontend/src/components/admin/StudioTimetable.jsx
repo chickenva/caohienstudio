@@ -810,7 +810,9 @@ export default function StudioTimetable({
     const dayBookings = bookingsByDate[dateStr] || [];
     const { holiday, lunar, isClosed, isNational } = getDayHolidayAndLunar(dayMoment);
     const statuses = getSessionStatuses(dayBookings, isClosed);
-    const pick = onSelectSlot ? (s) => onSelectSlot({ date: dateStr, session: s.key }) : null;
+    const pick = onSelectSlot
+      ? (s) => onSelectSlot({ date: dateStr, session: s.key })
+      : (s) => navigate(`/admin/orders/create?date=${dateStr}&session=${s.key}`);
     const darkHeader = isToday && !isWidget;
 
     return (

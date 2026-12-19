@@ -12,6 +12,7 @@ import {
   AppstoreOutlined,
   PictureOutlined,
   ArrowRightOutlined,
+  ShareAltOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
 import "../../Home.css";
@@ -23,6 +24,7 @@ import {
   preloadImages,
   isServerUploadUrl,
   upgradeGoogleImageUrl,
+  buildGalleryShareUrl,
 } from "../../utils/imageUtils";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
@@ -59,6 +61,62 @@ const GalleryDetail = () => {
       document.body.style.backgroundColor = "";
     };
   }, [id]);
+
+  // Đồng bộ thẻ title & Open Graph động theo album đang xem
+  useEffect(() => {
+    if (!gallery) return undefined;
+    const prevTitle = document.title;
+    const setMeta = (attr, key, value) => {
+      const el = document.querySelector(`meta[${attr}="${key}"]`);
+      if (!el || !value) return null;
+      const prev = el.getAttribute("content");
+      el.setAttribute("content", value);
+      return () => {
+        if (prev !== null) el.setAttribute("content", prev);
+      };
+    };
+
+    const albumTitle = `${gallery.title} | Cao Hiển Studio`;
+    const albumDesc =
+      gallery.description?.trim() ||
+      `Album ${categoryLabels[gallery.category] || gallery.category || "ảnh"}${gallery.location ? ` tại ${gallery.location}` : ""} – Cao Hiển Studio.`;
+    const albumCover = getGalleryImageUrl(
+      gallery,
+      "cover",
+      getGalleryImageUrl(images?.[0], "cover", FALLBACK_IMAGE),
+    );
+
+    document.title = albumTitle;
+    const restorers = [
+      setMeta("property", "og:title", albumTitle),
+      setMeta("property", "og:description", albumDesc),
+      setMeta("property", "og:image", albumCover),
+      setMeta("name", "twitter:title", albumTitle),
+      setMeta("name", "twitter:description", albumDesc),
+      setMeta("name", "twitter:image", albumCover),
+    ].filter(Boolean);
+
+    return () => {
+      document.title = prevTitle;
+      restorers.forEach((restore) => restore());
+    };
+  }, [gallery, images]);
+
+  const handleShareAlbum = async () => {
+    const shareUrl = id && !id.startsWith("demo-gal-")
+      ? buildGalleryShareUrl(gallery?._id ? gallery : id)
+      : window.location.href;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      message.success("Đã sao chép link chia sẻ album kèm ảnh nổi bật!");
+    } catch {
+      window.open(
+        `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+    }
+  };
 
   // Scroll reveals trigger cho các section dưới
   useEffect(() => {
@@ -325,7 +383,19 @@ const GalleryDetail = () => {
         className="gallery-header-banner"
       >
         {/* Top Back Navigation Bar */}
-        <div style={{ maxWidth: "1200px", margin: "0 auto 40px auto", width: "100%", textAlign: "left", padding: "0 10px" }}>
+        <div
+          style={{
+            maxWidth: "1200px",
+            margin: "0 auto 40px auto",
+            width: "100%",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "12px",
+            padding: "0 10px",
+          }}
+        >
           <button
             onClick={() => navigate("/galleries")}
             style={{
@@ -358,6 +428,41 @@ const GalleryDetail = () => {
             }}
           >
             <ArrowLeftOutlined /> QUAY LẠI THƯ VIỆN
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShareAlbum}
+            style={{
+              background: "rgba(0, 0, 0, 0.45)",
+              backdropFilter: "blur(12px)",
+              WebkitBackdropFilter: "blur(12px)",
+              color: "#FFFFFF",
+              border: "1px solid rgba(255, 255, 255, 0.35)",
+              height: "42px",
+              padding: "0 22px",
+              fontSize: "11px",
+              letterSpacing: "2px",
+              fontWeight: 500,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              boxShadow: "0 4px 15px rgba(0, 0, 0, 0.2)",
+              transition: "all 0.3s ease",
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = "rgba(191, 161, 106, 0.85)";
+              e.currentTarget.style.borderColor = PRIMARY_COLOR;
+              e.currentTarget.style.color = "#FFF";
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = "rgba(0, 0, 0, 0.45)";
+              e.currentTarget.style.borderColor = "rgba(255, 255, 255, 0.35)";
+              e.currentTarget.style.color = "#FFFFFF";
+            }}
+          >
+            <ShareAltOutlined /> CHIA SẺ ALBUM
           </button>
         </div>
 

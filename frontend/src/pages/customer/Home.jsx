@@ -449,7 +449,7 @@ const Home = () => {
                 Cao Hiển Studio được tạo dựng dựa trên tình yêu nghệ thuật nhiếp ảnh cưới và mong muốn lưu giữ trọn vẹn những ký ức hạnh phúc ngọt ngào của các đôi uyên ương.
               </p>
               <p style={{ color: "#555555", fontSize: "15px", lineHeight: "2", marginBottom: "40px", fontWeight: "300" }}>
-                Bên cạnh việc thực hiện các dự án của studio, chúng tôi cũng cung cấp dịch vụ cho thuê thiết bị chất lượng cao dành cho ekip quay chụp và khách hàng có nhu cầu sáng tạo riêng.
+                Với đội ngũ nhiếp ảnh gia tận tâm cùng phong cách tự nhiên, tinh tế, chúng tôi đồng hành cùng bạn trong ngày cưới hỏi, chụp ngoại cảnh và mọi sự kiện quan trọng để lưu giữ cảm xúc chân thật nhất.
               </p>
               <button className="btn-premium-outline" onClick={() => navigate("/about")}>
                 TÌM HIỂU THÊM

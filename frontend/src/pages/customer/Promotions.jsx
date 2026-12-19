@@ -1,7 +1,7 @@
 /**
  * Promotions.jsx
  * Trang tổng hợp các chương trình ưu đãi, khuyến mãi & poster sự kiện của Cao Hiển Studio.
- * Đồng bộ 100% với hệ thống Design System (Light Luxury) của các trang Services, Galleries, CameraRentals.
+ * Đồng bộ 100% với hệ thống Design System (Light Luxury) của các trang Services và Galleries.
  */
 import React, { useState, useEffect } from "react";
 import { Row, Col, Spin, Empty, Modal, Tag } from "antd";
@@ -206,7 +206,7 @@ const Promotions = () => {
                 ĐẶC QUYỀN KHI ĐẶT LỊCH TRÊN WEBSITE
               </div>
               <div style={{ color: "rgba(255,255,255,0.7)", fontSize: "12.5px", fontWeight: 300, marginTop: 2 }}>
-                Áp dụng trực tiếp cho các hợp đồng chụp ảnh & thuê thiết bị trong thời gian diễn ra chương trình
+                Áp dụng trực tiếp cho các hợp đồng chụp ảnh & quay phim trong thời gian diễn ra chương trình
               </div>
             </div>
           </div>

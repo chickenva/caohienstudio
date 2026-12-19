@@ -56,6 +56,9 @@ const extractDriveFileId = (input = "") => {
   const idMatch = value.match(/[?&]id=([^&#]+)/i);
   if (idMatch?.[1]) return idMatch[1];
 
+  const userContentMatch = value.match(/googleusercontent\.com\/d\/([^/?#=]+)/i);
+  if (userContentMatch?.[1]) return userContentMatch[1];
+
   return "";
 };
 
