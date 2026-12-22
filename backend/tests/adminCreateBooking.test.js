@@ -107,10 +107,12 @@ test("createBookingForAdmin: từ chối khi thiếu gói chính hoặc thiếu 
   assert.equal(resNoLoc.statusCode, 400);
 });
 
-test("createBookingForAdmin: tạo đơn STUDIO ở trạng thái REQUESTED chuẩn hóa phụ thu 0đ, lưu contract_note và không tạo Payment", async () => {
+test("createBookingForAdmin: Case 4.1 tạo đơn STUDIO ở trạng thái WAITING_PAYMENT khóa phụ thu 0đ, không tạo Payment, sinh link/QR và gửi email hợp đồng", async () => {
   let createdBookingPayload = null;
   let paymentCreated = false;
+  let contractEmailCalled = false;
 
+  const mailService = require("../services/mailService");
   const restore = stubMethods([
     [Booking, "find", () => ({ distinct: async () => [] })],
     [User, "findOne", async () => ({
@@ -128,12 +130,22 @@ test("createBookingForAdmin: tạo đơn STUDIO ở trạng thái REQUESTED chu�
     [ContractTemplate, "find", () => makeQuery([])],
     [Booking, "create", async (payload) => {
       createdBookingPayload = payload;
-      return { _id: "bk1234567890", ...payload };
+      return {
+        _id: "bk1234567890",
+        ...payload,
+        async save() {
+          return this;
+        },
+      };
     }],
     [Booking, "findById", () => makeQuery({ _id: "bk1234567890", ...createdBookingPayload })],
     [Payment, "create", async () => {
       paymentCreated = true;
       return {};
+    }],
+    [mailService, "sendContractEmail", async () => {
+      contractEmailCalled = true;
+      return { sent: true, recipient: "a@example.com" };
     }],
   ]);
 
@@ -141,6 +153,8 @@ test("createBookingForAdmin: tạo đơn STUDIO ở trạng thái REQUESTED chu�
     const res = createMockRes();
     await bookingController.createBookingForAdmin(
       {
+        protocol: "http",
+        get: () => "localhost:5000",
         body: {
           customer_id: "cust1",
           service_ids: ["main1"],
@@ -152,7 +166,7 @@ test("createBookingForAdmin: tạo đơn STUDIO ở trạng thái REQUESTED chu�
           travel_surcharge_amount: 500000,
           contract_note: "Giao file chỉnh sửa trong 5 ngày",
           note: "Khách đặt qua hotline",
-          status: "REQUESTED",
+          status: "WAITING_PAYMENT",
         },
       },
       res,
@@ -167,7 +181,12 @@ test("createBookingForAdmin: tạo đơn STUDIO ở trạng thái REQUESTED chu�
     assert.equal(createdBookingPayload.total_amount, 6000000);
     assert.equal(createdBookingPayload.deposit_amount, 1800000);
     assert.equal(createdBookingPayload.contract_note, "Giao file chỉnh sửa trong 5 ngày");
-    assert.equal(createdBookingPayload.status, "REQUESTED");
+    assert.equal(createdBookingPayload.status, "WAITING_PAYMENT");
+    assert.ok(createdBookingPayload.contract_token);
+    assert.match(res.body.contract_link, /\/contract-review\/bk1234567890\?token=/);
+    assert.match(res.body.qr_code, /^data:image\/png;base64,/);
+    assert.equal(contractEmailCalled, true);
+    assert.equal(res.body.email_notification?.sent, true);
   } finally {
     restore();
   }
@@ -293,12 +312,30 @@ test("createBookingForAdmin: từ chối nếu deposit_amount > total_amount ho�
           shooting_session: "MORNING",
           total_amount: 2000000,
           deposit_amount: 2500000,
-          status: "REQUESTED",
+          status: "WAITING_PAYMENT",
         },
       },
       resBadDeposit,
     );
     assert.equal(resBadDeposit.statusCode, 400);
+
+    const resBadStatus = createMockRes();
+    await bookingController.createBookingForAdmin(
+      {
+        body: {
+          customer_id: "cust3",
+          service_ids: ["main1"],
+          shoot_date: "2026-12-28",
+          shooting_type: "STUDIO",
+          shooting_session: "MORNING",
+          total_amount: 2000000,
+          deposit_amount: 600000,
+          status: "REQUESTED",
+        },
+      },
+      resBadStatus,
+    );
+    assert.equal(resBadStatus.statusCode, 400);
 
     const resBadMethod = createMockRes();
     await bookingController.createBookingForAdmin(

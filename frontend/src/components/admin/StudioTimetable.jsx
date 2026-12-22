@@ -543,6 +543,7 @@ export default function StudioTimetable({
       custom_end_time: dayjs(endStr, "HH:mm"),
       schedule_note: defaultNote,
       use_custom_time_on_contract: Boolean(bookingItem.use_custom_time_on_contract),
+      notify_customer: false,
     });
     setScheduleModalOpen(true);
   };
@@ -612,6 +613,7 @@ export default function StudioTimetable({
         custom_end_time: endStr,
         schedule_note: values.schedule_note || "",
         use_custom_time_on_contract: Boolean(values.use_custom_time_on_contract),
+        notify_customer: Boolean(values.notify_customer),
       };
 
       const res = await axios.put(
@@ -620,7 +622,16 @@ export default function StudioTimetable({
         { headers: { Authorization: `Bearer ${getToken()}` } }
       );
 
-      message.success("Đã cập nhật thời gian trên Thời khóa biểu!");
+      const emailInfo = res.data?.email_notification;
+      if (payload.notify_customer && editingBooking.status === "CONFIRMED") {
+        if (emailInfo?.sent) {
+          message.success(`Đã cập nhật lịch & gửi email hợp đồng mới tới ${emailInfo.recipient}!`);
+        } else {
+          message.warning("Đã cập nhật lịch & hợp đồng PDF (khách chưa có email hợp lệ — vui lòng gửi qua Zalo).");
+        }
+      } else {
+        message.success("Đã cập nhật thời gian trên Thời khóa biểu!");
+      }
       setScheduleModalOpen(false);
       setEditingBooking(null);
       await fetchTimetable();
@@ -1277,6 +1288,30 @@ export default function StudioTimetable({
                   )}
                 </div>
               </div>
+
+              {editingBooking.status === "CONFIRMED" && (
+                <div
+                  style={{
+                    background: "#FAF7F2",
+                    border: "1px solid #E8DED2",
+                    borderRadius: 8,
+                    padding: "10px 14px",
+                    marginTop: 12,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                    <span style={{ fontWeight: 600, fontSize: 13, color: "#5C4B2C" }}>
+                      Gửi email thông báo cập nhật lịch &amp; hợp đồng mới cho khách?
+                    </span>
+                    <Form.Item name="notify_customer" valuePropName="checked" noStyle>
+                      <Switch />
+                    </Form.Item>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: "#777", marginTop: 4, lineHeight: 1.45 }}>
+                    Bật khi bạn và khách vừa chốt đổi ngày/buổi chụp để gửi lại hợp đồng mới kèm tóm tắt thay đổi. Để tắt nếu chỉ điều chỉnh giờ di chuyển nội bộ.
+                  </div>
+                </div>
+              )}
             </Form>
           </div>
         )}

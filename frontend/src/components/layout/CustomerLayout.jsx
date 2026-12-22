@@ -229,6 +229,9 @@ const CustomerLayout = () => {
           <span onClick={() => handleMenuClick("/booking")} style={menuStyle("/booking")}>
             ĐẶT LỊCH
           </span>
+          <span onClick={() => handleMenuClick("/track-booking")} style={menuStyle("/track-booking")}>
+            TRA CỨU ĐƠN
+          </span>
           <span onClick={() => handleMenuClick("/contact")} style={menuStyle("/contact")}>
             LIÊN HỆ
           </span>
@@ -317,6 +320,7 @@ const CustomerLayout = () => {
             { label: "THƯ VIỆN ẢNH", path: "/galleries" },
             { label: "DỊCH VỤ", path: "/services" },
             { label: "ĐẶT LỊCH HẸN", path: "/booking" },
+            { label: "TRA CỨU ĐƠN HÀNG", path: "/track-booking" },
             { label: "LIÊN HỆ", path: "/contact" },
           ].map((item) => (
             <div
@@ -632,6 +636,13 @@ const CustomerLayout = () => {
                   gap: "12px",
                 }}
               >
+                <li
+                  onClick={() => handleMenuClick("/track-booking")}
+                  style={{ cursor: "pointer" }}
+                  className="footer-link"
+                >
+                  Tra cứu đơn đặt lịch
+                </li>
                 <li
                   onClick={() => handleMenuClick("/refund-policy")}
                   style={{ cursor: "pointer" }}

@@ -346,7 +346,7 @@ export default function AdminOrders() {
     try {
       const values = await depositForm.validateFields();
       setConfirmingDeposit(true);
-      await axios.post(
+      const res = await axios.post(
         `${API_URL}/bookings/${depositTarget._id}/confirm-deposit`,
         {
           payment_method: values.payment_method,
@@ -356,7 +356,12 @@ export default function AdminOrders() {
         },
         { headers: { Authorization: `Bearer ${getToken()}` } },
       );
-      message.success("Xác nhận nhận cọc thành công! Đơn đã chuyển sang CONFIRMED.");
+      const emailInfo = res.data?.email_notification;
+      message.success(
+        emailInfo?.sent
+          ? `Xác nhận nhận cọc thành công & đã gửi email xác nhận đến ${emailInfo.recipient}!`
+          : "Xác nhận nhận cọc thành công! Đơn đã chuyển sang CONFIRMED."
+      );
       setDepositModalOpen(false);
       setDepositTarget(null);
       setDepositBillUrl("");

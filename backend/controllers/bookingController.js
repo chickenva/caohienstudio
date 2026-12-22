@@ -26,15 +26,18 @@ const WebsiteImage = require("../models/WebsiteImage");
 const Holiday = require("../models/Holiday");
 
 const crypto = require("crypto");
+const jwt = require("jsonwebtoken");
 const moment = require("moment");
 const bcrypt = require("bcryptjs");
 const mailService = require("../services/mailService");
+const { sendOtpEmail } = require("../services/emailSender");
 const { generateQrDataUrl } = require("../utils/qrCode");
 const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
 const {
   generateBookingContractPdf,
   uploadBookingContractPdf,
   resolveContractTemplateSelection,
+  formatShootingSessionForContract,
 } = require("../services/contractTemplateService");
 const { calculateTravelEstimate, STUDIO_ORIGIN } = require("../utils/travelPricing");
 
@@ -731,7 +734,7 @@ exports.createBookingRequest = async (req, res) => {
       await OTP.deleteMany({ email: guestCustomer.email });
     }
 
-    // 1. Khi khách gửi yêu cầu -> Gửi mail thông báo về cho admin
+    // 1. Khi khách gửi yêu cầu -> Gửi song song 2 email: xác nhận cho khách & thông báo cho admin
     try {
       const populatedBooking = await Booking.findById(booking._id)
         .populate("customer_id", "full_name email phone")
@@ -739,11 +742,14 @@ exports.createBookingRequest = async (req, res) => {
         .populate("service_id", "name base_price")
         .populate("extra_service_ids", "name base_price");
       if (populatedBooking) {
-        mailService.sendBookingSuccessToAdminEmail(populatedBooking, getBookingCustomer(populatedBooking))
-          .catch(err => console.error("Lỗi gửi mail thông báo cho admin khi khách gửi yêu cầu:", err));
+        const customerInfo = getBookingCustomer(populatedBooking);
+        Promise.allSettled([
+          mailService.sendBookingSuccessEmail(populatedBooking, customerInfo),
+          mailService.sendBookingSuccessToAdminEmail(populatedBooking, customerInfo),
+        ]).catch((err) => console.error("Lỗi gửi email khi khách gửi yêu cầu đặt lịch:", err));
       }
     } catch (mailErr) {
-      console.error("Lỗi chuẩn bị email báo admin:", mailErr.message);
+      console.error("Lỗi chuẩn bị email yêu cầu đặt lịch:", mailErr.message);
     }
 
     return res.status(201).json({
@@ -930,7 +936,10 @@ exports.cancelMyBooking = async (req, res) => {
       _id: req.params.id,
       customer_id: customerId,
     })
-      .populate("original_service_ids", "name base_price").populate("service_id", "name thumbnail base_price")
+      .populate("customer_id", "full_name email phone")
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name thumbnail base_price")
+      .populate("extra_service_ids", "name base_price")
       .populate("assigned_staff_ids", "full_name phone email");
 
     if (!booking) {
@@ -947,6 +956,7 @@ exports.cancelMyBooking = async (req, res) => {
       });
     }
 
+    const previousStatus = booking.status;
     booking.status = "CANCELED";
     await booking.save();
 
@@ -959,6 +969,12 @@ exports.cancelMyBooking = async (req, res) => {
       },
       { status: "FAILED" },
     );
+
+    // Mục 5: Gửi thông báo hủy về cả Khách hàng và Admin
+    await mailService.sendBookingCanceledEmails(booking, getBookingCustomer(booking), {
+      canceledBy: "CUSTOMER",
+      previousStatus,
+    });
 
     const result = await buildBookingResponse(booking, {
       includePayments: true,
@@ -1511,7 +1527,12 @@ exports.createBookingForAdmin = async (req, res) => {
       : defaultDepositPercent;
 
     const finalLocation = effectiveShootingType === "STUDIO" ? STUDIO_LOCATION : trimmedLocation;
-    const targetStatus = ["REQUESTED", "CONFIRMED"].includes(status) ? status : "REQUESTED";
+    if (status && !["WAITING_PAYMENT", "CONFIRMED"].includes(status)) {
+      return res.status(400).json({
+        message: "Trạng thái khởi tạo đơn không hợp lệ. Chọn WAITING_PAYMENT (tạo đơn & gửi hợp đồng) hoặc CONFIRMED (đã thanh toán cọc).",
+      });
+    }
+    const targetStatus = status === "CONFIRMED" ? "CONFIRMED" : "WAITING_PAYMENT";
     const isConfirmed = targetStatus === "CONFIRMED";
 
     let confirmedPaidAmount = 0;
@@ -1527,8 +1548,9 @@ exports.createBookingForAdmin = async (req, res) => {
       normalizedPaymentMethod = ["CASH", "TRANSFER"].includes(payment_method) ? payment_method : "CASH";
     }
 
-    const contractToken = isConfirmed ? crypto.randomBytes(24).toString("hex") : undefined;
+    const contractToken = crypto.randomBytes(24).toString("hex");
     const contractTemplateSelection = await resolveContractTemplateSelection(contract_type);
+    const now = new Date();
 
     const bookingPayload = {
       customer_id: customer._id,
@@ -1556,11 +1578,11 @@ exports.createBookingForAdmin = async (req, res) => {
       deposit_amount: finalDepositAmount,
       status: targetStatus,
       ...contractTemplateSelection,
-      ...(isConfirmed ? {
-        contract_token: contractToken,
-        contract_sent_at: new Date(),
-        contract_confirmed_at: new Date(),
-      } : {}),
+      contract_token: contractToken,
+      contract_sent_at: now,
+      ...(isConfirmed
+        ? { contract_confirmed_at: now }
+        : { hold_expires_at: moment(now).add(24, "hours").toDate() }),
     };
 
     const booking = await Booking.create(bookingPayload);
@@ -1568,53 +1590,69 @@ exports.createBookingForAdmin = async (req, res) => {
     let contractLink = null;
     let qrCodeDataUrl = null;
     let pdfUrl = null;
+    let emailNotification = { sent: false, skipped_reason: "NO_VALID_EMAIL" };
 
-    if (isConfirmed) {
-      if (confirmedPaidAmount > 0) {
-        const paymentType = finalTotalAmount > 0 && confirmedPaidAmount >= finalTotalAmount ? "FULL" : "DEPOSIT";
-        payment = await Payment.create({
-          reference_id: booking._id,
-          reference_type: "BOOKING",
-          amount: confirmedPaidAmount,
-          payment_method: normalizedPaymentMethod,
-          payment_type: paymentType,
-          payment_note: String(payment_note || "").trim() || "Admin ghi nhận thanh toán khi tạo đơn đặt hộ",
-          status: "SUCCESS",
-          paid_at: new Date(),
-        });
-      }
+    if (isConfirmed && confirmedPaidAmount > 0) {
+      const paymentType = finalTotalAmount > 0 && confirmedPaidAmount >= finalTotalAmount ? "FULL" : "DEPOSIT";
+      payment = await Payment.create({
+        reference_id: booking._id,
+        reference_type: "BOOKING",
+        amount: confirmedPaidAmount,
+        payment_method: normalizedPaymentMethod,
+        payment_type: paymentType,
+        payment_note: String(payment_note || "").trim() || "Admin ghi nhận thanh toán khi tạo đơn đặt hộ",
+        status: "SUCCESS",
+        paid_at: now,
+      });
+    }
 
-      // Tạo PDF theo mẫu hợp đồng đã chọn cho đơn đã CONFIRMED.
-      try {
-        const contractBooking = await Booking.findById(booking._id)
-          .populate("customer_id", "full_name email phone")
-          .populate("original_service_ids", "name base_price")
-          .populate("service_id", "name base_price")
-          .populate("extra_service_ids", "name base_price");
-        const generated = await generateBookingContractPdf(contractBooking);
-        const bookingCode = String(booking._id).slice(-8).toUpperCase();
-        const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
-        booking.contract_file_url = uploaded.secure_url;
-        booking.contract_original_name = `Hop-dong-${bookingCode}.pdf`;
-        await booking.save();
+    // Sinh PDF hợp đồng, tạo Link + QR và gửi email theo đúng Case 4.1 (WAITING_PAYMENT) hoặc 4.2 (CONFIRMED)
+    try {
+      const contractBooking = await Booking.findById(booking._id)
+        .populate("customer_id", "full_name email phone")
+        .populate("original_service_ids", "name base_price")
+        .populate("service_id", "name base_price")
+        .populate("extra_service_ids", "name base_price");
+      const generated = await generateBookingContractPdf(contractBooking);
+      const bookingCode = String(booking._id).slice(-8).toUpperCase();
+      const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
+      booking.contract_file_url = uploaded.secure_url;
+      booking.contract_original_name = `Hop-dong-${bookingCode}.pdf`;
+      await booking.save();
 
-        const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
-        contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
-        qrCodeDataUrl = await generateQrDataUrl(contractLink);
-        pdfUrl = buildContractPdfApiUrl(req, booking);
+      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+      contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
+      qrCodeDataUrl = await generateQrDataUrl(contractLink);
+      pdfUrl = buildContractPdfApiUrl(req, booking);
+      const pdfDownloadUrl = buildContractPdfApiUrl(req, booking, { download: true });
 
-        // Gửi email xác nhận cọc & hợp đồng nếu khách có email thật
-        if (isRealCustomerEmail) {
-          mailService.sendDepositConfirmedEmail(contractBooking, getBookingCustomer(contractBooking), {
-            contractLink,
-            pdfUrl: buildContractPdfApiUrl(req, booking, { download: true }),
-            payment_method: normalizedPaymentMethod,
-            confirmedAmount: confirmedPaidAmount,
-          }).catch((mailErr) => console.error("[createBookingForAdmin] Lỗi gửi mail xác nhận:", mailErr.message));
+      if (isRealCustomerEmail) {
+        if (isConfirmed) {
+          emailNotification = await mailService.sendDepositConfirmedEmail(
+            contractBooking,
+            getBookingCustomer(contractBooking),
+            {
+              contractLink,
+              pdfUrl: pdfDownloadUrl,
+              payment_method: normalizedPaymentMethod,
+              confirmedAmount: confirmedPaidAmount,
+            },
+          );
+        } else {
+          emailNotification = await mailService.sendContractEmail(
+            contractBooking,
+            getBookingCustomer(contractBooking),
+            {
+              contractLink,
+              pdfUrl: pdfDownloadUrl,
+              qrCodeDataUrl,
+              isUpdateAfterConfirmed: false,
+            },
+          );
         }
-      } catch (pdfErr) {
-        console.error("[createBookingForAdmin] Lỗi sinh PDF:", pdfErr.message);
       }
+    } catch (pdfErr) {
+      console.error("[createBookingForAdmin] Lỗi sinh PDF / gửi hợp đồng:", pdfErr.message);
     }
 
     const populatedBooking = await Booking.findById(booking._id)
@@ -1627,15 +1665,14 @@ exports.createBookingForAdmin = async (req, res) => {
     return res.status(201).json({
       message: isConfirmed
         ? "Tạo đơn & chốt lịch thành công!"
-        : "Admin tạo đơn đặt lịch thành công",
+        : "Tạo đơn & gửi hợp đồng thành công!",
       booking: populatedBooking,
       payment,
       customer,
-      ...(isConfirmed ? {
-        contract_link: contractLink,
-        qr_code: qrCodeDataUrl,
-        pdf_url: pdfUrl,
-      } : {}),
+      contract_link: contractLink,
+      qr_code: qrCodeDataUrl,
+      pdf_url: pdfUrl,
+      email_notification: emailNotification,
     });
   } catch (error) {
     console.error("Admin create booking error:", error);
@@ -1911,6 +1948,7 @@ exports.updateBookingInfo = async (req, res) => {
     }
 
     // Cập nhật tiền cọc & đồng bộ tỷ lệ cọc (%) thực tế
+    // Lưu ý: Với đơn đã CONFIRMED (đã nhận cọc), không tự ghi đè deposit_amount khi tổng tiền thay đổi trừ khi Admin nhập tay.
     if (deposit_amount !== undefined && deposit_amount !== null) {
       const amt = Number(deposit_amount);
       if (!Number.isFinite(amt) || amt < 0) {
@@ -1921,9 +1959,15 @@ exports.updateBookingInfo = async (req, res) => {
         ? Math.min(100, Math.max(0, Math.round((amt / newTotalAmount) * 100)))
         : 30;
     } else if (autoRecalcTotal || totalAmountChanged) {
-      const effectivePct = Number.isFinite(Number(booking.deposit_percent)) ? Number(booking.deposit_percent) : 30;
-      booking.deposit_percent = effectivePct;
-      booking.deposit_amount = Math.round((newTotalAmount * effectivePct) / 100);
+      if (booking.status === "CONFIRMED") {
+        booking.deposit_percent = newTotalAmount > 0
+          ? Math.min(100, Math.max(0, Math.round((Number(booking.deposit_amount || 0) / newTotalAmount) * 100)))
+          : 30;
+      } else {
+        const effectivePct = Number.isFinite(Number(booking.deposit_percent)) ? Number(booking.deposit_percent) : 30;
+        booking.deposit_percent = effectivePct;
+        booking.deposit_amount = Math.round((newTotalAmount * effectivePct) / 100);
+      }
     }
     if (Number(booking.deposit_amount || 0) > Number(booking.total_amount || 0)) {
       return res.status(400).json({ message: "Tiền cọc không được lớn hơn tổng tiền đơn" });
@@ -2054,7 +2098,7 @@ exports.updateBookingStatus = async (req, res) => {
     const booking = await Booking.findById(req.params.id)
       .populate("customer_id", "full_name email phone")
       .populate("original_service_ids", "name base_price").populate("service_id", "name thumbnail base_price")
-      .populate("extra_service_ids", "name");
+      .populate("extra_service_ids", "name base_price");
 
     if (!booking) {
       return res.status(404).json({
@@ -2072,6 +2116,7 @@ exports.updateBookingStatus = async (req, res) => {
     }
 
     // Tính số tiền còn lại TRƯỚC khi đổi status sang COMPLETED để ghi nhận Payment tất toán chính xác.
+    const previousStatus = booking.status;
     let preCompleteRemaining = 0;
     if (status === "COMPLETED") {
       if (payment_method && !["CASH", "TRANSFER", "MANUAL"].includes(payment_method)) {
@@ -2112,7 +2157,7 @@ exports.updateBookingStatus = async (req, res) => {
       });
     }
 
-    // Chỉ gửi email cho khách khi đơn đã được xác nhận cọc (CONFIRMED), hoàn thành (COMPLETED) hoặc bị hủy (CANCELED)
+    // Gửi email thông báo theo trạng thái mới
     if (["CONFIRMED", "COMPLETED", "CANCELED"].includes(status)) {
       if (status === "CONFIRMED") {
         const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
@@ -2125,6 +2170,13 @@ exports.updateBookingStatus = async (req, res) => {
           pdfUrl,
           payment_method: "MANUAL",
           confirmedAmount: booking.deposit_amount || 0,
+        });
+      } else if (status === "CANCELED") {
+        // Mục 5: Admin hủy đơn -> gửi thông báo cho cả Khách và Admin
+        await mailService.sendBookingCanceledEmails(booking, getBookingCustomer(booking), {
+          canceledBy: "ADMIN",
+          previousStatus,
+          reason: String(req.body?.cancel_reason || "").trim(),
         });
       } else {
         await mailService.sendStatusChangeEmail(booking, getBookingCustomer(booking));
@@ -2281,7 +2333,7 @@ exports.adminConfirmDeposit = async (req, res) => {
       .populate("customer_id", "full_name email phone")
       .populate("original_service_ids", "name base_price")
       .populate("service_id", "name base_price")
-      .populate("extra_service_ids", "name");
+      .populate("extra_service_ids", "name base_price");
 
     if (!booking) {
       return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
@@ -2340,12 +2392,16 @@ exports.adminConfirmDeposit = async (req, res) => {
       : null;
     const pdfUrl = buildContractPdfApiUrl(req, booking, { download: true });
 
-    await mailService.sendDepositConfirmedEmail(booking, getBookingCustomer(booking), {
-      contractLink,
-      pdfUrl,
-      payment_method,
-      confirmedAmount,
-    });
+    const emailNotification = await mailService.sendDepositConfirmedEmail(
+      booking,
+      getBookingCustomer(booking),
+      {
+        contractLink,
+        pdfUrl,
+        payment_method,
+        confirmedAmount,
+      },
+    );
 
     return res.status(200).json({
       message: "Xác nhận nhận cọc thành công. Đơn đặt lịch đã chuyển sang CONFIRMED.",
@@ -2353,6 +2409,7 @@ exports.adminConfirmDeposit = async (req, res) => {
       payment_id: payment._id,
       payment_method,
       confirmed_amount: confirmedAmount,
+      email_notification: emailNotification,
     });
   } catch (error) {
     console.error("Admin confirm deposit error:", error);
@@ -2381,12 +2438,16 @@ exports.adminConfirmDeposit = async (req, res) => {
 exports.rescheduleBooking = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
+    }
     const {
       shoot_date,
       shooting_session,
       location,
       note,
       contract_note,
+      reschedule_reason,
     } = req.body;
 
     const booking = await Booking.findById(id)
@@ -2410,6 +2471,9 @@ exports.rescheduleBooking = async (req, res) => {
 
     // Dùng ngày/buổi mới nếu có, không thì giữ nguyên
     const effectiveShootDate = shoot_date || moment(booking.start_time).utcOffset(7).format("YYYY-MM-DD");
+    if (!moment.utc(effectiveShootDate, "YYYY-MM-DD", true).isValid()) {
+      return res.status(400).json({ message: "Ngày chụp không hợp lệ." });
+    }
     const effectiveSession = shooting_session || booking.shooting_session;
     const { custom_start_time, custom_end_time, schedule_note, use_custom_time_on_contract } = req.body;
 
@@ -2437,10 +2501,11 @@ exports.rescheduleBooking = async (req, res) => {
       });
     }
 
-    // Lưu thông tin lịch cũ trước khi cập nhật (dùng cho email thông báo)
-    const oldStartTime = booking.start_time;
-    const oldEndTime = booking.end_time;
-    const oldLocation = booking.location;
+    // Lưu thông tin lịch cũ trước khi cập nhật (dùng để tổng hợp diff cho email thông báo)
+    const oldDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
+    const oldSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+    const oldLocation = booking.location || "";
+    const oldContractNote = String(booking.contract_note || "").trim();
 
     // Cập nhật lịch
     booking.start_time = startDate;
@@ -2497,16 +2562,52 @@ exports.rescheduleBooking = async (req, res) => {
 
     const populatedBooking = await Booking.findById(booking._id)
       .populate("customer_id", "full_name email phone")
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name base_price")
+      .populate("extra_service_ids", "name base_price")
       .populate("assigned_staff_ids", "full_name email");
 
-    // Gửi email thông báo dời lịch cho khách (fire-and-forget, không block response)
-    mailService.sendRescheduleEmail(populatedBooking, getBookingCustomer(populatedBooking), {
-      oldStartTime,
-      oldEndTime,
-      oldLocation,
-      contractLink,
-      pdfUrl: pdfDownloadUrl,
-    }).catch(err => console.error("[rescheduleBooking] Lỗi gửi email dời lịch:", err.message));
+    // Tổng hợp danh sách nội dung thay đổi và gửi email cập nhật đơn + hợp đồng mới (có QR inline & tài chính thực tế)
+    const newDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
+    const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+    const newLocation = booking.location || "";
+    const newContractNote = String(booking.contract_note || "").trim();
+    const changes = [];
+    if (oldDateDisplay !== newDateDisplay) {
+      changes.push({ label: "Ngày chụp", before: oldDateDisplay, after: newDateDisplay });
+    }
+    if (oldSessionDisplay !== newSessionDisplay) {
+      changes.push({ label: "Buổi / Giờ chụp", before: oldSessionDisplay, after: newSessionDisplay });
+    }
+    if (oldLocation !== newLocation) {
+      changes.push({ label: "Địa điểm", before: oldLocation || "Chưa có", after: newLocation || "Chưa có" });
+    }
+    if (oldContractNote !== newContractNote) {
+      changes.push({ label: "Điều khoản hợp đồng", before: oldContractNote || "Không có", after: newContractNote || "Không có" });
+    }
+    if (reschedule_reason && String(reschedule_reason).trim()) {
+      changes.push({ label: "Lý do dời lịch", before: "Theo lịch cũ", after: String(reschedule_reason).trim() });
+    }
+
+    const paymentSummary = await buildBookingPaymentSummary(booking);
+    const emailNotification = await mailService.sendBookingUpdatedContractEmail(
+      populatedBooking || booking,
+      getBookingCustomer(populatedBooking || booking),
+      {
+        contractLink,
+        pdfUrl: pdfDownloadUrl,
+        qrCodeDataUrl,
+        paidAmount: paymentSummary.paid_amount,
+        changes,
+      },
+    );
+
+    const overlaps = await findTimeOverlapConflicts({
+      shootDateStr: effectiveShootDate,
+      startDate: booking.start_time,
+      endDate: booking.end_time,
+      excludeBookingId: booking._id,
+    });
 
     return res.status(200).json({
       message: "Cập nhật lịch thành công. File hợp đồng PDF đã được tạo lại.",
@@ -2514,6 +2615,15 @@ exports.rescheduleBooking = async (req, res) => {
       contract_link: contractLink,
       qr_code: qrCodeDataUrl,
       pdf_url: pdfUrl,
+      email_notification: emailNotification,
+      overlaps: overlaps.map((item) => ({
+        _id: item._id,
+        booking_code: formatBookingCode(item._id),
+        customer_name: item.customer_full_name || item.customer_id?.full_name || "Khách hàng",
+        shooting_type: item.shooting_type,
+        start_time_str: moment(item.start_time).utcOffset(7).format("HH:mm"),
+        end_time_str: moment(item.end_time).utcOffset(7).format("HH:mm"),
+      })),
     });
   } catch (error) {
     console.error("Reschedule booking error:", error);
@@ -2752,15 +2862,18 @@ exports.getBookingForContractEditor = async (req, res) => {
 
 /**
  * Admin tạo đơn / gửi hợp đồng cho khách (REQUESTED / WAITING_PAYMENT -> WAITING_PAYMENT).
- * Nhận PDF vừa sinh từ template, sau đó tạo token và link/QR.
- * KHÔNG GỬI MAIL ở bước này! (Chỉ tạo token & link/QR hợp đồng trả về cho Admin).
+ * Nhận PDF vừa sinh từ template, tạo token, link/QR và tự động gửi email hợp đồng (kèm QR inline) cho khách.
  */
 exports.sendContract = async (req, res) => {
   try {
     const { id } = req.params;
-    const { contract_file_url, contract_original_name } = req.body || {};
+    const { contract_file_url, contract_original_name, changes } = req.body || {};
 
-    const booking = await Booking.findById(id).populate("customer_id");
+    const booking = await Booking.findById(id)
+      .populate("customer_id", "full_name email phone")
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name base_price")
+      .populate("extra_service_ids", "name base_price");
     if (!booking) {
       return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
     }
@@ -2781,6 +2894,8 @@ exports.sendContract = async (req, res) => {
       });
     }
 
+    const wasAlreadyConfirmed = booking.status === "CONFIRMED";
+
     if (contract_file_url) {
       booking.contract_file_url = contract_file_url;
     }
@@ -2792,7 +2907,7 @@ exports.sendContract = async (req, res) => {
       booking.contract_token = crypto.randomBytes(24).toString("hex");
     }
 
-    if (booking.status !== "CONFIRMED") {
+    if (!wasAlreadyConfirmed) {
       booking.status = "WAITING_PAYMENT";
       booking.hold_expires_at = moment().add(24, "hours").toDate();
     }
@@ -2803,12 +2918,53 @@ exports.sendContract = async (req, res) => {
     const contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
     const qrCodeDataUrl = await generateQrDataUrl(contractLink);
     const pdfUrl = buildContractPdfApiUrl(req, booking);
+    const pdfDownloadUrl = buildContractPdfApiUrl(req, booking, { download: true });
+
+    // Mục 2: Nếu đơn chưa CONFIRMED -> gửi email hợp đồng & hướng dẫn đặt cọc.
+    // Nếu đơn đã CONFIRMED -> gửi email thông báo cập nhật đơn & hợp đồng mới (kèm tóm tắt thay đổi + số tiền còn lại mới).
+    let emailNotification;
+    if (wasAlreadyConfirmed) {
+      const paymentSummary = await buildBookingPaymentSummary(booking);
+      const safeChanges = Array.isArray(changes)
+        ? changes
+            .filter((item) => item && typeof item.label === "string")
+            .slice(0, 12)
+            .map((item) => ({
+              label: String(item.label).trim(),
+              before: String(item.before ?? "").trim(),
+              after: String(item.after ?? "").trim(),
+            }))
+        : [];
+      emailNotification = await mailService.sendBookingUpdatedContractEmail(
+        booking,
+        getBookingCustomer(booking),
+        {
+          contractLink,
+          pdfUrl: pdfDownloadUrl,
+          qrCodeDataUrl,
+          paidAmount: paymentSummary.paid_amount,
+          changes: safeChanges,
+        },
+      );
+    } else {
+      emailNotification = await mailService.sendContractEmail(
+        booking,
+        getBookingCustomer(booking),
+        {
+          contractLink,
+          pdfUrl: pdfDownloadUrl,
+          qrCodeDataUrl,
+          isUpdateAfterConfirmed: false,
+        },
+      );
+    }
 
     return res.status(200).json({
       message: "Tạo hợp đồng thành công!",
       contract_link: contractLink,
       qr_code: qrCodeDataUrl,
       pdf_url: pdfUrl,
+      email_notification: emailNotification,
       booking,
     });
   } catch (error) {
@@ -3026,6 +3182,7 @@ exports.updateBookingSchedule = async (req, res) => {
       use_custom_time_on_contract,
       shooting_type,
       location,
+      notify_customer,
     } = req.body || {};
 
     const booking = await Booking.findById(id)
@@ -3043,6 +3200,9 @@ exports.updateBookingSchedule = async (req, res) => {
     }
 
     const effectiveShootDate = shoot_date || moment(booking.start_time).utcOffset(7).format("YYYY-MM-DD");
+    if (!moment.utc(effectiveShootDate, "YYYY-MM-DD", true).isValid()) {
+      return res.status(400).json({ message: "Ngày chụp không hợp lệ." });
+    }
     const effectiveSession = shooting_session || booking.shooting_session || "MORNING";
 
     if (!VALID_SHOOTING_SESSIONS.includes(effectiveSession)) {
@@ -3057,7 +3217,10 @@ exports.updateBookingSchedule = async (req, res) => {
     }
 
     const oldDateStr = moment(booking.start_time).utcOffset(7).format("YYYY-MM-DD");
+    const oldDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
     const oldSession = booking.shooting_session;
+    const oldSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+    const oldLocationDisplay = booking.location || "";
     const oldUseCustomContract = Boolean(booking.use_custom_time_on_contract);
 
     booking.start_time = times.startDate;
@@ -3081,10 +3244,15 @@ exports.updateBookingSchedule = async (req, res) => {
       booking.location = String(location || "").trim();
     }
 
+    const shouldNotifyConfirmedUpdate = Boolean(notify_customer) && booking.status === "CONFIRMED";
+    if (shouldNotifyConfirmedUpdate && !booking.contract_token) {
+      booking.contract_token = crypto.randomBytes(24).toString("hex");
+    }
+
     await booking.save();
 
     // Nếu thay đổi có ảnh hưởng tới nội dung Hợp đồng (ngày chụp, buổi chụp, hoặc bật/tắt hiển thị giờ cụ thể trên HĐ)
-    // và đơn đã phát hành hợp đồng thì tự động đồng bộ lại file PDF hợp đồng
+    // hoặc Admin yêu cầu gửi lại hợp đồng cho đơn CONFIRMED -> tự động đồng bộ lại file PDF hợp đồng
     const contractAffected =
       oldDateStr !== effectiveShootDate ||
       oldSession !== effectiveSession ||
@@ -3092,7 +3260,7 @@ exports.updateBookingSchedule = async (req, res) => {
       Boolean(booking.use_custom_time_on_contract);
 
     if (
-      contractAffected &&
+      (contractAffected || shouldNotifyConfirmedUpdate) &&
       (booking.contract_token || booking.contract_file_url || ["WAITING_PAYMENT", "CONTRACT_SENT", "CONFIRMED"].includes(booking.status))
     ) {
       try {
@@ -3107,6 +3275,41 @@ exports.updateBookingSchedule = async (req, res) => {
       }
     }
 
+    let emailNotification = null;
+    if (shouldNotifyConfirmedUpdate) {
+      const newDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
+      const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+      const newLocationDisplay = booking.location || "";
+      const scheduleChanges = [];
+      if (oldDateDisplay !== newDateDisplay) {
+        scheduleChanges.push({ label: "Ngày chụp", before: oldDateDisplay, after: newDateDisplay });
+      }
+      if (oldSessionDisplay !== newSessionDisplay) {
+        scheduleChanges.push({ label: "Buổi / Giờ chụp", before: oldSessionDisplay, after: newSessionDisplay });
+      }
+      if (oldLocationDisplay !== newLocationDisplay) {
+        scheduleChanges.push({ label: "Địa điểm", before: oldLocationDisplay, after: newLocationDisplay });
+      }
+
+      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+      const contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
+      const qrCodeDataUrl = await generateQrDataUrl(contractLink);
+      const pdfDownloadUrl = buildContractPdfApiUrl(req, booking, { download: true });
+      const paymentSummary = await buildBookingPaymentSummary(booking);
+
+      emailNotification = await mailService.sendBookingUpdatedContractEmail(
+        booking,
+        getBookingCustomer(booking),
+        {
+          contractLink,
+          pdfUrl: pdfDownloadUrl,
+          qrCodeDataUrl,
+          paidAmount: paymentSummary.paid_amount,
+          changes: scheduleChanges,
+        },
+      );
+    }
+
     const overlaps = await findTimeOverlapConflicts({
       shootDateStr: effectiveShootDate,
       startDate: booking.start_time,
@@ -3117,6 +3320,7 @@ exports.updateBookingSchedule = async (req, res) => {
     return res.status(200).json({
       message: "Đã cập nhật thời gian trên Thời khóa biểu thành công.",
       booking,
+      ...(emailNotification ? { email_notification: emailNotification } : {}),
       overlaps: overlaps.map((item) => ({
         _id: item._id,
         booking_code: formatBookingCode(item._id),
@@ -3212,6 +3416,425 @@ exports.getPublicSchedule = async (req, res) => {
     });
   }
 };
+
+// ==========================================
+// GUEST ORDER TRACKING & SELF-CANCEL
+// ==========================================
+
+const GUEST_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const GUEST_CANCELABLE_STATUSES = ["REQUESTED", "WAITING_PAYMENT", "CONTRACT_SENT", "PENDING"];
+
+const normalizePhoneDigits = (value = "") => {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (digits.startsWith("84") && digits.length >= 10) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+};
+
+const isDeliverableGuestEmail = (email) => {
+  const normalized = String(email || "").trim().toLowerCase();
+  return Boolean(
+    normalized &&
+    GUEST_EMAIL_REGEX.test(normalized) &&
+    !normalized.endsWith("@caohienstudio.local"),
+  );
+};
+
+const maskGuestEmail = (email) => {
+  if (!isDeliverableGuestEmail(email)) return "";
+  const [local, domain] = String(email).trim().toLowerCase().split("@");
+  if (local.length <= 2) return `${local[0] || "*"}***@${domain}`;
+  return `${local.slice(0, 2)}***${local.slice(-1)}@${domain}`;
+};
+
+const buildGuestBookingPayload = async (booking) => {
+  const summary = await buildBookingResponse(booking, { includePayments: true });
+  const customer = getBookingCustomer(booking);
+  const hasDeliverableEmail = isDeliverableGuestEmail(customer.email);
+  const canCancel = GUEST_CANCELABLE_STATUSES.includes(summary.status);
+  const contractReviewPath =
+    summary.contract_token && summary.status !== "CANCELED"
+      ? `/contract-review/${summary._id}?token=${encodeURIComponent(summary.contract_token)}`
+      : null;
+
+  return {
+    _id: summary._id,
+    booking_code: summary.booking_code,
+    customer_full_name: customer.full_name,
+    customer_masked_email: maskGuestEmail(customer.email),
+    has_deliverable_email: hasDeliverableEmail,
+    service_id: summary.service_id,
+    original_service_ids: summary.original_service_ids,
+    extra_service_ids: summary.extra_service_ids,
+    shooting_type: summary.shooting_type,
+    shooting_session: summary.shooting_session,
+    start_time: summary.start_time,
+    end_time: summary.end_time,
+    use_custom_time_on_contract: Boolean(summary.use_custom_time_on_contract),
+    location: summary.location,
+    travel_distance_km: summary.travel_distance_km,
+    travel_surcharge_amount: summary.travel_surcharge_amount,
+    travel_surcharge_status: summary.travel_surcharge_status,
+    note: summary.note || "",
+    contract_note: summary.contract_note || "",
+    total_amount: summary.total_amount,
+    deposit_percent: summary.deposit_percent,
+    deposit_amount: summary.deposit_amount,
+    paid_amount: summary.paid_amount,
+    remaining_amount: summary.remaining_amount,
+    payment_status_text: summary.payment_status_text,
+    latest_payment: summary.latest_payment
+      ? {
+          payment_method: summary.latest_payment.payment_method,
+          paid_at: summary.latest_payment.paid_at,
+          amount: summary.latest_payment.amount,
+          status: summary.latest_payment.status,
+        }
+      : null,
+    status: summary.status,
+    schedule_phase: summary.schedule_phase,
+    can_cancel: canCancel,
+    contract_review_path: contractReviewPath,
+    createdAt: summary.createdAt,
+  };
+};
+
+const findBookingsByEmail = async (normalizedEmail) => {
+  const matchedUsers = await User.find({ email: normalizedEmail }).select("_id").lean();
+  const userIds = matchedUsers.map((u) => u._id);
+  const filter = userIds.length > 0
+    ? { $or: [{ customer_email: normalizedEmail }, { customer_id: { $in: userIds } }] }
+    : { customer_email: normalizedEmail };
+
+  return Booking.find(filter)
+    .populate("customer_id", "full_name email phone")
+    .populate("original_service_ids", "name base_price")
+    .populate("service_id", "name thumbnail base_price")
+    .populate("extra_service_ids", "name base_price")
+    .sort({ createdAt: -1 });
+};
+
+/**
+ * [POST] /api/bookings/guest/lookup
+ * Tra cứu nhanh đơn đặt lịch của khách không cần đăng nhập bằng Mã đơn (#XXXXXXXX) + Email hoặc SĐT.
+ */
+exports.guestLookupBooking = async (req, res) => {
+  try {
+    const rawCode = String(req.body?.booking_code || "").replace(/^#/, "").trim().toUpperCase();
+    const rawContact = String(req.body?.contact || "").trim();
+
+    if (!rawCode || !/^[0-9A-F]{8}$|^[0-9A-F]{24}$/.test(rawCode)) {
+      return res.status(400).json({
+        message: "Mã đơn không hợp lệ. Vui lòng nhập đúng 8 ký tự mã đơn (VD: 90ABCDEF).",
+      });
+    }
+    if (!rawContact) {
+      return res.status(400).json({
+        message: "Vui lòng nhập email hoặc số điện thoại đã dùng khi đặt lịch.",
+      });
+    }
+
+    await markExpiredPendingBookings();
+
+    let candidates = [];
+    if (GUEST_EMAIL_REGEX.test(rawContact.toLowerCase())) {
+      candidates = await findBookingsByEmail(rawContact.toLowerCase());
+    } else {
+      const targetPhone = normalizePhoneDigits(rawContact);
+      if (targetPhone.length < 9) {
+        return res.status(400).json({
+          message: "Vui lòng nhập đúng định dạng email hoặc số điện thoại (10–11 chữ số).",
+        });
+      }
+      const matchedUsers = await User.find({ phone: { $exists: true, $ne: "" } }).select("_id phone").lean();
+      const userIds = matchedUsers
+        .filter((u) => normalizePhoneDigits(u.phone) === targetPhone)
+        .map((u) => u._id);
+
+      const recentByContact = await Booking.find({
+        $or: [
+          { customer_phone: { $regex: targetPhone.slice(-8) } },
+          ...(userIds.length > 0 ? [{ customer_id: { $in: userIds } }] : []),
+        ],
+      })
+        .populate("customer_id", "full_name email phone")
+        .populate("original_service_ids", "name base_price")
+        .populate("service_id", "name thumbnail base_price")
+        .populate("extra_service_ids", "name base_price")
+        .sort({ createdAt: -1 });
+
+      candidates = recentByContact.filter((b) => {
+        const customer = getBookingCustomer(b);
+        return normalizePhoneDigits(customer.phone) === targetPhone;
+      });
+    }
+
+    const matched = candidates.find(
+      (b) =>
+        formatBookingCode(b._id) === rawCode ||
+        String(b._id).toUpperCase() === rawCode,
+    );
+
+    if (!matched) {
+      return res.status(404).json({
+        message: "Không tìm thấy đơn đặt lịch khớp với mã đơn và email/số điện thoại đã nhập.",
+      });
+    }
+
+    const payload = await buildGuestBookingPayload(matched);
+    return res.status(200).json({ booking: payload });
+  } catch (error) {
+    console.error("Guest lookup booking error:", error);
+    return res.status(500).json({
+      message: "Không thể tra cứu đơn đặt lịch. Vui lòng thử lại sau.",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * [POST] /api/bookings/guest/send-otp
+ * Gửi mã OTP 4 chữ số qua email cho Guest để tra cứu danh sách đơn theo email hoặc xác nhận hủy đơn.
+ */
+exports.guestSendLookupOtp = async (req, res) => {
+  try {
+    const { booking_id } = req.body || {};
+    let targetEmail = String(req.body?.email || "").trim().toLowerCase();
+
+    if (booking_id) {
+      if (!mongoose.Types.ObjectId.isValid(booking_id)) {
+        return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch." });
+      }
+      const booking = await Booking.findById(booking_id).populate("customer_id", "email");
+      if (!booking) {
+        return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch." });
+      }
+      if (!GUEST_CANCELABLE_STATUSES.includes(booking.status)) {
+        return res.status(400).json({
+          message: "Chỉ có thể hủy đơn đang ở trạng thái chờ xử lý hoặc đã gửi hợp đồng.",
+        });
+      }
+      const customerEmail = getBookingCustomer(booking).email;
+      if (!isDeliverableGuestEmail(customerEmail)) {
+        return res.status(400).json({
+          message: "Đơn này chưa có email hợp lệ để xác thực OTP. Vui lòng liên hệ Hotline 0979 7676 02 để được hỗ trợ hủy.",
+        });
+      }
+      targetEmail = customerEmail.trim().toLowerCase();
+    } else {
+      if (!isDeliverableGuestEmail(targetEmail)) {
+        return res.status(400).json({ message: "Vui lòng nhập địa chỉ email hợp lệ." });
+      }
+      const existingBookings = await findBookingsByEmail(targetEmail);
+      if (!existingBookings.length) {
+        return res.status(404).json({
+          message: "Không tìm thấy đơn đặt lịch nào gắn với email này.",
+        });
+      }
+    }
+
+    const otpCode = Math.floor(1000 + Math.random() * 9000).toString();
+    const otpRecord = await new OTP({ email: targetEmail, otp: otpCode }).save();
+
+    try {
+      await sendOtpEmail(
+        targetEmail,
+        booking_id
+          ? "Mã OTP xác nhận hủy yêu cầu đặt lịch - Cao Hiển Studio"
+          : "Mã OTP tra cứu đơn đặt lịch - Cao Hiển Studio",
+        booking_id
+          ? "Sử dụng mã xác thực dưới đây để xác nhận hủy yêu cầu đặt lịch của bạn tại Cao Hiển Studio."
+          : "Sử dụng mã xác thực dưới đây để tra cứu và theo dõi đơn đặt lịch của bạn tại Cao Hiển Studio.",
+        otpCode,
+      );
+    } catch (mailError) {
+      try {
+        await OTP.deleteOne({ _id: otpRecord._id });
+      } catch (cleanupError) {
+        console.error("Không thể xóa OTP chưa gửi được:", cleanupError.message);
+      }
+      return res.status(mailError.statusCode || 502).json({
+        message: mailError.publicMessage || "Không thể gửi mã OTP. Vui lòng thử lại sau.",
+      });
+    }
+
+    try {
+      await OTP.deleteMany({ email: targetEmail, _id: { $ne: otpRecord._id } });
+    } catch (cleanupError) {
+      console.error("Không thể dọn OTP cũ:", cleanupError.message);
+    }
+
+    return res.status(200).json({
+      message: "Mã OTP đã được gửi đến email của bạn.",
+      masked_email: maskGuestEmail(targetEmail),
+    });
+  } catch (error) {
+    console.error("Guest send lookup OTP error:", error);
+    return res.status(500).json({
+      message: "Không thể gửi mã OTP. Vui lòng thử lại sau.",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * [POST] /api/bookings/guest/lookup-by-email
+ * Xác thực OTP và trả về toàn bộ danh sách đơn hàng gắn với email + guest_session_token (15 phút).
+ */
+exports.guestLookupBookingsByEmail = async (req, res) => {
+  try {
+    const normalizedEmail = String(req.body?.email || "").trim().toLowerCase();
+    const otp = String(req.body?.otp || "").trim();
+
+    if (!isDeliverableGuestEmail(normalizedEmail)) {
+      return res.status(400).json({ message: "Email không hợp lệ." });
+    }
+    if (!otp || !/^\d{4}$/.test(otp)) {
+      return res.status(400).json({ message: "Vui lòng nhập mã OTP gồm 4 chữ số." });
+    }
+
+    const otpRecord = await OTP.findOne({
+      email: normalizedEmail,
+      otp,
+      createdAt: { $gt: new Date(Date.now() - 5 * 60 * 1000) },
+    });
+    if (!otpRecord) {
+      return res.status(400).json({ message: "Mã OTP không chính xác hoặc đã hết hạn." });
+    }
+
+    await OTP.deleteMany({ email: normalizedEmail });
+    await markExpiredPendingBookings();
+
+    const bookings = await findBookingsByEmail(normalizedEmail);
+    const payloads = await Promise.all(bookings.map((b) => buildGuestBookingPayload(b)));
+
+    const guestSessionToken = jwt.sign(
+      { scope: "GUEST_TRACKING", email: normalizedEmail },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" },
+    );
+
+    return res.status(200).json({
+      bookings: payloads,
+      guest_session_token: guestSessionToken,
+      email: normalizedEmail,
+    });
+  } catch (error) {
+    console.error("Guest lookup by email error:", error);
+    return res.status(500).json({
+      message: "Không thể tra cứu danh sách đơn đặt lịch.",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * [POST] /api/bookings/guest/cancel
+ * Guest tự hủy yêu cầu đặt lịch (REQUESTED / WAITING_PAYMENT) sau khi xác thực OTP hoặc guest_session_token.
+ * Sau khi hủy sẽ gửi thông báo cho cả Khách và Admin (Mục 5).
+ */
+exports.guestCancelBooking = async (req, res) => {
+  try {
+    const { booking_id, otp, guest_session_token, reason } = req.body || {};
+
+    if (!booking_id || !mongoose.Types.ObjectId.isValid(booking_id)) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch." });
+    }
+
+    const booking = await Booking.findById(booking_id)
+      .populate("customer_id", "full_name email phone")
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name thumbnail base_price")
+      .populate("extra_service_ids", "name base_price");
+
+    if (!booking) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch." });
+    }
+
+    const customer = getBookingCustomer(booking);
+    const bookingEmail = String(customer.email || "").trim().toLowerCase();
+    if (!isDeliverableGuestEmail(bookingEmail)) {
+      return res.status(400).json({
+        message: "Đơn này chưa có email xác thực. Vui lòng liên hệ Hotline 0979 7676 02 để được hỗ trợ hủy.",
+      });
+    }
+
+    let verifiedEmail = "";
+    if (guest_session_token) {
+      try {
+        const decoded = jwt.verify(String(guest_session_token), process.env.JWT_SECRET);
+        if (decoded?.scope === "GUEST_TRACKING" && decoded?.email) {
+          verifiedEmail = String(decoded.email).trim().toLowerCase();
+        }
+      } catch {
+        return res.status(401).json({
+          message: "Phiên xác thực đã hết hạn. Vui lòng xác thực lại bằng mã OTP.",
+          code: "GUEST_SESSION_EXPIRED",
+        });
+      }
+    } else if (otp) {
+      const trimmedOtp = String(otp).trim();
+      const otpRecord = await OTP.findOne({
+        email: bookingEmail,
+        otp: trimmedOtp,
+        createdAt: { $gt: new Date(Date.now() - 5 * 60 * 1000) },
+      });
+      if (!otpRecord) {
+        return res.status(400).json({ message: "Mã OTP không chính xác hoặc đã hết hạn." });
+      }
+      verifiedEmail = bookingEmail;
+      await OTP.deleteMany({ email: bookingEmail });
+    } else {
+      return res.status(400).json({
+        message: "Vui lòng xác thực mã OTP gửi về email để hủy yêu cầu đặt lịch.",
+      });
+    }
+
+    if (verifiedEmail !== bookingEmail) {
+      return res.status(403).json({ message: "Email xác thực không khớp với đơn đặt lịch này." });
+    }
+
+    if (!GUEST_CANCELABLE_STATUSES.includes(booking.status)) {
+      return res.status(400).json({
+        message: "Chỉ có thể hủy đơn đang ở trạng thái chờ xử lý hoặc đã gửi hợp đồng (chưa đặt cọc).",
+      });
+    }
+
+    const previousStatus = booking.status;
+    booking.status = "CANCELED";
+    await booking.save();
+
+    await Payment.updateMany(
+      {
+        reference_id: booking._id,
+        reference_type: "BOOKING",
+        status: "PENDING",
+      },
+      { status: "FAILED" },
+    );
+
+    // Mục 5: Gửi thông báo hủy về cả Khách hàng và Admin
+    await mailService.sendBookingCanceledEmails(booking, customer, {
+      canceledBy: "CUSTOMER",
+      previousStatus,
+      reason: String(reason || "").trim(),
+    });
+
+    const payload = await buildGuestBookingPayload(booking);
+    return res.status(200).json({
+      message: "Hủy yêu cầu đặt lịch thành công!",
+      booking: payload,
+    });
+  } catch (error) {
+    console.error("Guest cancel booking error:", error);
+    return res.status(500).json({
+      message: "Không thể hủy yêu cầu đặt lịch. Vui lòng thử lại sau.",
+      error: error.message,
+    });
+  }
+};
+
 
 
 

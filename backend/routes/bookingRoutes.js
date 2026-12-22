@@ -23,6 +23,12 @@ router.post("/travel-estimate", bookingController.getTravelEstimate);
 router.get("/contract/:bookingId/pdf", bookingController.getContractPdfByToken);
 router.get("/contract/:bookingId", bookingController.getContractByToken);
 
+// Public: Tra cứu, theo dõi và hủy yêu cầu đặt lịch dành cho Guest (không cần đăng nhập)
+router.post("/guest/lookup", bookingController.guestLookupBooking);
+router.post("/guest/send-otp", bookingController.guestSendLookupOtp);
+router.post("/guest/lookup-by-email", bookingController.guestLookupBookingsByEmail);
+router.post("/guest/cancel", bookingController.guestCancelBooking);
+
 // ==========================================
 // CUSTOMER ROUTES
 // ==========================================

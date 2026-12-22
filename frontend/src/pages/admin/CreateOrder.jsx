@@ -204,7 +204,7 @@ const OrdersCreate = () => {
   const totalAmount = Number(Form.useWatch("total_amount", form) || 0);
   const depositAmount = Number(Form.useWatch("deposit_amount", form) || 0);
   const paidAmount = Number(Form.useWatch("paid_amount", form) || 0);
-  const orderStatus = Form.useWatch("status", form) || "REQUESTED";
+  const orderStatus = Form.useWatch("status", form) || "WAITING_PAYMENT";
   const orderNoteValue = Form.useWatch("note", form);
 
   const isStudio = shootingType === "STUDIO";
@@ -927,7 +927,7 @@ const OrdersCreate = () => {
 
         total_amount: Number(values.total_amount || 0),
         deposit_amount: Number(values.deposit_amount || 0),
-        status: values.status || "REQUESTED",
+        status: values.status === "CONFIRMED" ? "CONFIRMED" : "WAITING_PAYMENT",
         ...(isConfirmed
           ? {
               paid_amount: Number(values.paid_amount || values.deposit_amount || 0),
@@ -942,25 +942,37 @@ const OrdersCreate = () => {
       });
 
       const createdId = res.data?.booking?._id;
+      const emailNotification = res.data?.email_notification || null;
 
-      if (isConfirmed && redirectAfter !== "timetable" && res.data?.contract_link) {
+      if (redirectAfter !== "timetable" && res.data?.contract_link) {
         setConfirmedResult({
           bookingId: createdId,
           orderCode: formatBookingCode(createdId),
+          status: payload.status,
           contractLink: res.data.contract_link,
           qrCode: res.data.qr_code,
           pdfUrl: res.data.pdf_url,
+          depositAmount: payload.deposit_amount,
           paidAmount: res.data?.payment?.amount ?? payload.paid_amount,
           paymentMethod: res.data?.payment?.payment_method ?? payload.payment_method,
+          emailNotification,
         });
-        message.success("Tạo đơn & chốt lịch thành công!");
+        message.success(
+          isConfirmed
+            ? emailNotification?.sent
+              ? `Tạo đơn, chốt lịch & đã gửi email xác nhận đến ${emailNotification.recipient}!`
+              : "Tạo đơn & chốt lịch thành công!"
+            : emailNotification?.sent
+              ? `Tạo đơn & đã gửi email hợp đồng đến ${emailNotification.recipient}!`
+              : "Tạo đơn & sinh hợp đồng thành công!"
+        );
         return;
       }
 
       message.success(
         isConfirmed
           ? "Tạo đơn & chốt lịch thành công! Đã thêm vào Thời khóa biểu."
-          : "Tạo đơn đặt hộ thành công! Tiếp tục xem trước & gửi hợp đồng."
+          : "Tạo đơn & gửi hợp đồng thành công! Đã thêm vào Thời khóa biểu."
       );
 
       if (redirectAfter === "timetable") {
@@ -1092,7 +1104,7 @@ const OrdersCreate = () => {
           deposit_amount: 0,
           paid_amount: 0,
           payment_method: "CASH",
-          status: "REQUESTED",
+          status: "WAITING_PAYMENT",
           use_custom_time_on_contract: false,
         }}
       >
@@ -2063,12 +2075,12 @@ const OrdersCreate = () => {
                       }}
                       options={[
                         {
-                          value: "REQUESTED",
-                          label: "Yêu cầu mới — Chờ xem trước & gửi hợp đồng (REQUESTED)",
+                          value: "WAITING_PAYMENT",
+                          label: "Tạo đơn & Gửi hợp đồng — Chờ khách thanh toán cọc (WAITING_PAYMENT)",
                         },
                         {
                           value: "CONFIRMED",
-                          label: "Đã chốt lịch — Khách đã đóng cọc trực tiếp (CONFIRMED)",
+                          label: "Đã chốt lịch — Khách đã thanh toán cọc trực tiếp (CONFIRMED)",
                         },
                       ]}
                     />
@@ -2339,8 +2351,8 @@ const OrdersCreate = () => {
                   style={{ backgroundColor: "#BFA16A", borderColor: "#BFA16A", fontWeight: 600 }}
                 >
                   {orderStatus === "CONFIRMED"
-                    ? "Tạo đơn & Chốt lịch + Hợp đồng"
-                    : "Tạo đơn & Tiếp tục hợp đồng"}
+                    ? "Tạo đơn & Chốt lịch + Gửi mail xác nhận"
+                    : "Tạo đơn & Gửi hợp đồng"}
                 </Button>
               </div>
             </Card>
@@ -2456,14 +2468,47 @@ const OrdersCreate = () => {
           <div style={{ textAlign: "center", padding: "12px 8px 4px" }}>
             <CheckCircleOutlined style={{ fontSize: 48, color: "#52c41a", marginBottom: 10 }} />
             <Title level={4} style={{ marginBottom: 6 }}>
-              Tạo đơn & Chốt lịch thành công!
+              {confirmedResult.status === "CONFIRMED"
+                ? "Tạo đơn & Chốt lịch thành công!"
+                : "Tạo đơn & Gửi hợp đồng thành công!"}
             </Title>
-            <Text type="secondary" style={{ display: "block", marginBottom: 18 }}>
-              Đã ghi nhận thanh toán{" "}
-              <strong>{Number(confirmedResult.paidAmount || 0).toLocaleString("vi-VN")}đ</strong> (
-              {confirmedResult.paymentMethod === "TRANSFER" ? "Chuyển khoản" : "Tiền mặt"}) và sinh
-              hợp đồng điện tử kèm mã QR.
+            <Text type="secondary" style={{ display: "block", marginBottom: 14 }}>
+              {confirmedResult.status === "CONFIRMED" ? (
+                <>
+                  Đã ghi nhận thanh toán{" "}
+                  <strong>{Number(confirmedResult.paidAmount || 0).toLocaleString("vi-VN")}đ</strong> (
+                  {confirmedResult.paymentMethod === "TRANSFER" ? "Chuyển khoản" : "Tiền mặt"}) và sinh
+                  hợp đồng điện tử kèm mã QR.
+                </>
+              ) : (
+                <>
+                  Đơn ở trạng thái <strong>Đã gửi HĐ / Chờ cọc</strong> (cọc quy định:{" "}
+                  <strong>{Number(confirmedResult.depositAmount || 0).toLocaleString("vi-VN")}đ</strong>)
+                  và đã sinh hợp đồng điện tử kèm mã QR.
+                </>
+              )}
             </Text>
+
+            {confirmedResult.emailNotification?.sent ? (
+              <Alert
+                type="success"
+                showIcon
+                style={{ textAlign: "left", marginBottom: 16 }}
+                message={
+                  confirmedResult.status === "CONFIRMED"
+                    ? `Đã gửi email xác nhận đặt cọc kèm hợp đồng tới ${confirmedResult.emailNotification.recipient}`
+                    : `Đã gửi email link & mã QR hợp đồng tới ${confirmedResult.emailNotification.recipient}`
+                }
+              />
+            ) : (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ textAlign: "left", marginBottom: 16 }}
+                message="Chưa gửi được email tự động (khách chưa cung cấp email hợp lệ)"
+                description="Vui lòng sao chép Link hợp đồng hoặc lưu ảnh QR bên dưới để gửi trực tiếp cho khách qua Zalo."
+              />
+            )}
 
             {confirmedResult.qrCode && (
               <div className="contract-result-qr-box">

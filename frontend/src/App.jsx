@@ -28,6 +28,7 @@ import ServiceDetail from "./pages/customer/ServiceDetail";
 import BookingDetail from "./pages/customer/BookingDetail";
 import BookingConfirm from "./pages/customer/BookingConfirm";
 import ContractReview from "./pages/customer/ContractReview";
+import GuestOrderLookup from "./pages/customer/GuestOrderLookup";
 
 // Customer Pages
 import Profile from "./pages/customer/Profile";
@@ -85,6 +86,7 @@ function App() {
           <Route path="/services/:id" element={<ServiceDetail />} />
           <Route path="/booking" element={<Booking />} />
           <Route path="/booking/confirm" element={<BookingConfirm />} />
+          <Route path="/track-booking" element={<GuestOrderLookup />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/promotions" element={<Navigate to="/" replace />} />
           <Route path="/uu-dai" element={<Navigate to="/" replace />} />

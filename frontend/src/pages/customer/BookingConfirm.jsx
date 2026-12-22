@@ -55,6 +55,7 @@ const BookingConfirm = () => {
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpEmail, setOtpEmail] = useState("");
   const [submittedAsAccount, setSubmittedAsAccount] = useState(false);
+  const [submittedGuestEmail, setSubmittedGuestEmail] = useState("");
   const [currentUser, setCurrentUser] = useState(readStoredUser);
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem("token")));
   const isAdmin = currentUser?.role === "ADMIN";
@@ -197,6 +198,7 @@ const BookingConfirm = () => {
         submitPayload.customer_phone = guest.phone.trim();
         submitPayload.customer_email = normalizedEmail;
         submitPayload.guest_otp = guestOtp.trim();
+        setSubmittedGuestEmail(normalizedEmail);
       }
 
       const requestConfig = contactMode === "account" && token
@@ -391,7 +393,7 @@ const BookingConfirm = () => {
               >
                 VỀ TRANG CHỦ
               </Button>
-              {submittedAsAccount && (
+              {submittedAsAccount ? (
                 <Button
                   type="primary"
                   size="large"
@@ -410,6 +412,32 @@ const BookingConfirm = () => {
                   }}
                 >
                   XEM ĐƠN CỦA TÔI
+                </Button>
+              ) : (
+                <Button
+                  type="primary"
+                  size="large"
+                  onClick={() =>
+                    navigate(
+                      `/track-booking?code=${encodeURIComponent(submittedBookingCode)}${
+                        submittedGuestEmail ? `&email=${encodeURIComponent(submittedGuestEmail)}` : ""
+                      }`,
+                    )
+                  }
+                  style={{
+                    background: "linear-gradient(135deg, #D4B26F 0%, #BFA16A 100%)",
+                    borderColor: PRIMARY_COLOR,
+                    color: "#FFFFFF",
+                    height: 50,
+                    padding: "0 32px",
+                    borderRadius: 8,
+                    letterSpacing: 1,
+                    fontWeight: 600,
+                    textTransform: "uppercase",
+                    boxShadow: "0 4px 14px rgba(191, 161, 106, 0.35)",
+                  }}
+                >
+                  TRA CỨU ĐƠN HÀNG
                 </Button>
               )}
             </div>

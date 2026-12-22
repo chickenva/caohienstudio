@@ -738,7 +738,14 @@ const BookingDetail = () => {
                   ? "Buổi chụp của bạn đang được tiến hành. Cảm ơn bạn đã lựa chọn Cao Hiển Studio!"
                   : schedulePhase?.key === "AWAITING_SETTLEMENT"
                     ? "Studio đang xử lý hậu kỳ sản phẩm ảnh. Phần chi phí còn lại sẽ được tất toán khi bàn giao sản phẩm."
-                    : "Cao Hiển Studio đã ghi nhận cọc và chốt lịch hẹn của bạn. Vui lòng đến đúng giờ; nếu cần dời lịch hãy liên hệ Fanpage hoặc Hotline."
+                    : (
+                      <span>
+                        Cao Hiển Studio đã ghi nhận cọc và chốt lịch hẹn của bạn. Vui lòng đến đúng giờ; nếu cần dời lịch (bảo lưu cọc tối đa 6 tháng, báo trước tối thiểu 24h hoặc 3 ngày với gói xa), hãy liên hệ Hotline <strong>0979 7676 02</strong> hoặc{" "}
+                        <a onClick={() => navigate("/refund-policy")} style={{ color: "#1677ff", textDecoration: "underline", cursor: "pointer" }}>
+                          xem chính sách dời lịch
+                        </a>.
+                      </span>
+                    )
               }
             />
           </div>

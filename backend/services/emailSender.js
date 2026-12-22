@@ -13,9 +13,9 @@ const buildEmailError = (message, statusCode = 503) => {
 
 /**
  * Gửi email qua Resend REST API
- * @param {Object} options - { from, to, subject, html }
+ * @param {Object} options - { to, subject, html, attachments }
  */
-const sendMail = async ({ to, subject, html }) => {
+const sendMail = async ({ to, subject, html, attachments }) => {
   const apiKey = String(process.env.RESEND_API_KEY || "").trim();
   const sender = String(process.env.EMAIL_FROM || "").trim();
 
@@ -39,6 +39,16 @@ const sendMail = async ({ to, subject, html }) => {
     throw buildEmailError("Email cần có người nhận, tiêu đề và nội dung.", 500);
   }
 
+  const payload = {
+    from: sender,
+    to: recipientList,
+    subject,
+    html,
+  };
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    payload.attachments = attachments;
+  }
+
   let response;
   try {
     response = await fetch("https://api.resend.com/emails", {
@@ -47,12 +57,7 @@ const sendMail = async ({ to, subject, html }) => {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        from: sender,
-        to: recipientList,
-        subject,
-        html,
-      }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(15000),
     });
   } catch (error) {

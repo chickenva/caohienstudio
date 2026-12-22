@@ -1,34 +1,83 @@
 /**
  * mailService.js
  * Tập hợp tất cả email transactional của hệ thống Cao Hiển Studio:
- *  - Xác nhận đặt lịch, nhắc lịch chụp, gửi hợp đồng PDF, xác nhận nhận cọc.
+ *  1. Yêu cầu đặt lịch mới (Khách + Admin)
+ *  2. Gửi hợp đồng + QR & hướng dẫn đặt cọc (Khách)
+ *  3. Xác nhận đặt cọc thành công kèm chi tiết đơn (Khách)
+ *  4. Hủy yêu cầu / hủy đơn hàng (Khách + Admin)
+ *  5. Hoàn tất, dời lịch và nhắc lịch chụp tự động (Cron)
  * Gửi toàn bộ thư qua Resend REST API; template HTML đồng nhất với thương hiệu.
  */
-const moment     = require("moment");
+const moment = require("moment");
 
 const { sendMail } = require("./emailSender");
 const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
 const { formatShootingSessionForContract } = require("./contractTemplateService");
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const getFrontendUrl = () =>
+  String(process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, "");
+
+// Kiểm tra địa chỉ email có thể gửi ra ngoài (bỏ qua email rỗng hoặc email tạm nội bộ @caohienstudio.local)
+const isDeliverableEmail = (email) => {
+  const normalized = String(email || "").trim().toLowerCase();
+  if (!normalized || !EMAIL_REGEX.test(normalized)) return false;
+  if (normalized.endsWith("@caohienstudio.local")) return false;
+  return true;
+};
+
+// Escape HTML chống chèn mã độc từ tên khách, địa điểm, ghi chú
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const formatMultilineHtml = (value) => escapeHtml(value).replace(/\r?\n/g, "<br/>");
+
 // Định dạng ngày/giờ chuẩn giờ Việt Nam (UTC+7), tránh lệch 7 tiếng trên server Render (UTC).
 const formatVnDate = (value, format = "DD/MM/YYYY") =>
   value ? moment(value).utcOffset(7).format(format) : "—";
 
+const getServiceId = (service) => String(service?._id || service || "");
+
 const formatMainServicesList = (booking) => {
   const mainList = Array.isArray(booking?.original_service_ids) && booking.original_service_ids.length > 0
-    ? booking.original_service_ids.map((s) => s?.name).filter(Boolean)
+    ? booking.original_service_ids.map((s) => (typeof s === "object" ? s?.name : null)).filter(Boolean)
     : (booking?.service_id?.name ? [booking.service_id.name] : []);
   if (mainList.length === 0) return "- Gói dịch vụ";
-  return mainList.map((name) => `- ${name}`).join("<br/>");
+  return mainList.map((name) => `- ${escapeHtml(name)}`).join("<br/>");
+};
+
+const formatAddonServicesList = (booking) => {
+  if (!Array.isArray(booking?.extra_service_ids) || booking.extra_service_ids.length === 0) {
+    return "Không có";
+  }
+  const mainIds = new Set(
+    [
+      ...(Array.isArray(booking.original_service_ids) ? booking.original_service_ids : []),
+      booking.service_id,
+    ]
+      .map(getServiceId)
+      .filter(Boolean),
+  );
+  const addonNames = booking.extra_service_ids
+    .filter((s) => !mainIds.has(getServiceId(s)))
+    .map((s) => (typeof s === "object" ? s?.name : null))
+    .filter(Boolean);
+  if (addonNames.length === 0) return "Không có";
+  return addonNames.map((name) => `+ ${escapeHtml(name)}`).join("<br/>");
 };
 
 // Định dạng tiền VND trong nội dung email.
-const formatCurrency = (amount) => {
-  return new Intl.NumberFormat("vi-VN", {
+const formatCurrency = (amount) =>
+  new Intl.NumberFormat("vi-VN", {
     style: "currency",
     currency: "VND",
-  }).format(amount || 0);
-};
+  }).format(Number(amount || 0));
 
 // Chuyển mã trạng thái booking sang tiếng Việt dễ hiểu cho khách/admin.
 const getStatusText = (status) => {
@@ -46,12 +95,28 @@ const getStatusText = (status) => {
   return statusMap[status] || status;
 };
 
+// Chuẩn hóa ảnh QR dạng data URL thành attachment CID để hiển thị ổn định trên Gmail/Outlook
+const buildInlineQrAttachment = (qrCodeDataUrl, bookingCode) => {
+  if (!qrCodeDataUrl || typeof qrCodeDataUrl !== "string") return null;
+  const match = qrCodeDataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  if (!match) return null;
+  const contentType = match[1];
+  const base64Content = match[2];
+  const ext = contentType.split("/")[1] || "png";
+  return {
+    filename: `qr-hop-dong-${bookingCode}.${ext}`,
+    content: base64Content,
+    content_type: contentType,
+    content_id: "contract-qr",
+  };
+};
+
 // Khung HTML chung để các email cùng nhận diện thương hiệu Cao Hiển Studio.
 const baseTemplate = (title, content) => `
 <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f9f9f9; padding: 30px 15px;">
-  <div style="max-width: 600px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.05);">
-    <div style="background-color: #BFA16A; color: #ffffff; padding: 25px; text-align: center;">
-      <h2 style="margin: 0; font-size: 20px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px;">${title}</h2>
+  <div style="max-width: 620px; margin: 0 auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 10px rgba(0,0,0,0.05);">
+    <div style="background-color: #BFA16A; color: #ffffff; padding: 24px 25px; text-align: center;">
+      <h2 style="margin: 0; font-size: 20px; font-weight: 600; text-transform: uppercase; letter-spacing: 1px;">${escapeHtml(title)}</h2>
     </div>
     <div style="padding: 30px;">
       ${content}
@@ -66,284 +131,700 @@ const baseTemplate = (title, content) => `
 // Render bảng label/value dùng lại trong nhiều email.
 const renderTable = (rows) => `
 <table style="width: 100%; border-collapse: collapse; font-size: 15px;">
-  ${rows.map(row => `
+  ${rows
+    .map(
+      (row) => `
     <tr>
-      <td style="padding: 8px 0; color: #666; width: 140px; vertical-align: top;">${row.label}:</td>
+      <td style="padding: 8px 0; color: #666; width: 160px; vertical-align: top;">${row.label}:</td>
       <td style="padding: 8px 0; font-weight: 500; color: #222;">${row.value}</td>
     </tr>
-  `).join("")}
+  `,
+    )
+    .join("")}
 </table>
 `;
 
-// 1. Gửi mail khi đặt lịch thành công
+// Xây dựng danh sách dòng chi tiết đơn hàng thống nhất cho toàn bộ các email
+const buildBookingDetailRows = (booking, options = {}) => {
+  const {
+    includeCustomer = false,
+    customer = null,
+    includeDeposit = false,
+    depositLabel = "Tiền cọc quy định",
+    includeStatus = true,
+    statusColor = "#BFA16A",
+    includeContractNote = true,
+  } = options;
+
+  const totalAmount = Number(booking?.total_amount || 0);
+  const depositPercent = booking?.deposit_percent ?? 30;
+  const depositAmount =
+    booking?.deposit_amount !== undefined && booking?.deposit_amount !== null
+      ? Number(booking.deposit_amount)
+      : Math.round((totalAmount * depositPercent) / 100);
+
+  const rows = [
+    { label: "Mã đơn", value: `<strong>${formatBookingCodeWithHash(booking._id)}</strong>` },
+  ];
+
+  if (includeCustomer && customer) {
+    const safeName = escapeHtml(customer.full_name || "Khách hàng");
+    const safePhone = escapeHtml(customer.phone || "");
+    const safeEmail = isDeliverableEmail(customer.email) ? escapeHtml(customer.email) : "";
+    const contactParts = [
+      safePhone ? `<a href="tel:${safePhone}" style="color: #222; text-decoration: none;">${safePhone}</a>` : "",
+      safeEmail ? `<a href="mailto:${safeEmail}" style="color: #BFA16A; text-decoration: none;">${safeEmail}</a>` : "",
+    ].filter(Boolean);
+    rows.push({
+      label: "Khách hàng",
+      value: `${safeName}${contactParts.length ? `<br/>${contactParts.join(" | ")}` : ""}`,
+    });
+  }
+
+  rows.push(
+    { label: "Gói dịch vụ chính", value: formatMainServicesList(booking) },
+    { label: "Gói đi kèm", value: formatAddonServicesList(booking) },
+    {
+      label: "Hình thức chụp",
+      value: booking?.shooting_type === "OUTDOOR" ? "Chụp Ngoại cảnh" : "Chụp tại Studio",
+    },
+    { label: "Ngày chụp", value: formatVnDate(booking?.start_time, "DD/MM/YYYY") },
+    {
+      label: "Buổi / Giờ chụp",
+      value: escapeHtml(formatShootingSessionForContract(booking, booking?.shooting_session)),
+    },
+    { label: "Địa điểm", value: escapeHtml(booking?.location || "Cao Hiển Studio") },
+  );
+
+  if (booking?.shooting_type === "OUTDOOR") {
+    rows.push(
+      {
+        label: "Khoảng cách một chiều",
+        value: booking.travel_distance_km != null ? `${booking.travel_distance_km} km` : "Studio xác nhận",
+      },
+      {
+        label: "Phụ thu di chuyển",
+        value:
+          booking.travel_surcharge_status === "QUOTE_REQUIRED"
+            ? "Studio xác nhận riêng"
+            : formatCurrency(booking.travel_surcharge_amount || 0),
+      },
+    );
+  }
+
+  if (booking?.note && String(booking.note).trim()) {
+    rows.push({
+      label: "Ghi chú khách hàng",
+      value: `<span style="font-style: italic; color: #555;">"${formatMultilineHtml(booking.note)}"</span>`,
+    });
+  }
+
+  if (includeContractNote && booking?.contract_note && String(booking.contract_note).trim()) {
+    rows.push({
+      label: "Điều khoản hợp đồng",
+      value: formatMultilineHtml(booking.contract_note),
+    });
+  }
+
+  rows.push({ label: "Tổng giá trị", value: `<strong>${formatCurrency(totalAmount)}</strong>` });
+
+  if (includeDeposit) {
+    rows.push({
+      label: `${depositLabel} (${depositPercent}%)`,
+      value: `<strong style="color: #BFA16A;">${formatCurrency(depositAmount)}</strong>`,
+    });
+  }
+
+  if (includeStatus) {
+    rows.push({
+      label: "Trạng thái",
+      value: `<span style="color: ${statusColor}; font-weight: bold;">${escapeHtml(getStatusText(booking?.status))}</span>`,
+    });
+  }
+
+  return rows;
+};
+
+// ==========================================
+// 1. MỤC 1 — GỬI YÊU CẦU ĐẶT LỊCH (KHÁCH + ADMIN)
+// ==========================================
+
 /**
- * Hàm gửi email thông báo đặt lịch thành công cho khách hàng.
- * Xử lý: Gửi thông tin lịch chụp (ngày, giờ, dịch vụ) đến email khách.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {Object} customer - Thông tin khách hàng
+ * Gửi email xác nhận "Gửi yêu cầu đặt lịch thành công" cho Khách hàng (User/Guest).
  */
 exports.sendBookingSuccessEmail = async (booking, customer) => {
   try {
-    if (!customer?.email) return;
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
 
-    const formatList = (strList) => strList.map(item => `- ${item}`).join("<br/>");
-    const mainServiceName = formatMainServicesList(booking);
-    const addonNames = booking.extra_service_ids && booking.extra_service_ids.length > 0
-      ? formatList(booking.extra_service_ids.map(s => s.name))
-      : "Không có";
+    const bookingCode = formatBookingCode(booking._id);
+    const trackingUrl = `${getFrontendUrl()}/track-booking?code=${encodeURIComponent(bookingCode)}&email=${encodeURIComponent(customer.email.trim().toLowerCase())}`;
 
     const content = `
-      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${customer.full_name}</strong>,</p>
-      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">Cảm ơn bạn đã tin tưởng và đặt lịch chụp ảnh tại Cao Hiển Studio. Đơn đặt lịch của bạn đã được hệ thống ghi nhận thành công.</p>
+      <p style="font-size: 16px; margin-bottom: 16px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
+      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 22px;">
+        Cảm ơn bạn đã gửi <strong>yêu cầu đặt lịch</strong> tại <strong>Cao Hiển Studio</strong>. Yêu cầu của bạn đã được hệ thống ghi nhận thành công với các thông tin chi tiết dưới đây:
+      </p>
 
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch</h3>
-      ${renderTable([
-        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
-        { label: "Gói dịch vụ chính", value: mainServiceName },
-        { label: "Gói đi kèm", value: addonNames },
-        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
-        { label: "Thời gian chụp", value: formatShootingSessionForContract(booking, booking.shooting_session) },
-        { label: "Địa điểm", value: booking.location },
-        ...(booking.shooting_type === "OUTDOOR" ? [
-          { label: "Khoảng cách một chiều", value: booking.travel_distance_km != null ? `${booking.travel_distance_km} km` : "Studio xác nhận" },
-          { label: "Phụ thu di chuyển", value: booking.travel_surcharge_status === "QUOTE_REQUIRED" ? "Studio xác nhận" : formatCurrency(booking.travel_surcharge_amount || 0) },
-        ] : []),
-        ...(booking.note ? [{ label: "Ghi chú", value: booking.note }] : []),
-        { label: "Tổng tiền", value: formatCurrency(booking.total_amount) },
-        { label: "Trạng thái", value: `<span style="color: #BFA16A; font-weight: bold;">${getStatusText(booking.status)}</span>` }
-      ])}
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Yêu Cầu Đặt Lịch</h3>
+      ${renderTable(
+        buildBookingDetailRows(booking, {
+          includeDeposit: true,
+          depositLabel: "Tiền cọc dự kiến",
+          includeContractNote: false,
+        }),
+      )}
 
-      <div style="background-color: #fcf9f2; border-left: 4px solid #BFA16A; padding: 15px; margin-top: 25px; border-radius: 4px;">
-        <p style="margin: 0 0 10px 0; font-size: 14px; color: #555;">Nhân viên của chúng tôi sẽ sớm liên hệ với bạn để xác nhận thông tin đơn hàng.</p>
-        <p style="margin: 0 0 10px 0; font-size: 14px; color: #555;">Vui lòng theo dõi email để nhận các cập nhật tiếp theo.</p>
-        <p style="margin: 0; font-size: 14px; color: #555;">Nếu cần hỗ trợ, vui lòng liên hệ với chúng tôi qua Fanpage hoặc số điện thoại hotline.</p>
+      <div style="background-color: #f9f9f9; padding: 18px; border-radius: 8px; margin: 22px 0; text-align: center; border: 1px solid #eee;">
+        <p style="margin: 0 0 12px 0; font-size: 14px; color: #555;">Bạn có thể theo dõi trạng thái hoặc hủy yêu cầu trực tuyến bằng mã đơn <strong>#${bookingCode}</strong>:</p>
+        <a href="${trackingUrl}" style="display: inline-block; padding: 11px 24px; background-color: #BFA16A; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px;">Tra Cứu &amp; Theo Dõi Đơn Hàng</a>
+      </div>
+
+      <div style="background-color: #fcf9f2; border-left: 4px solid #BFA16A; padding: 15px; margin-top: 20px; border-radius: 4px;">
+        <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;"><strong>Lưu ý:</strong> Đây mới là bước <strong>gửi yêu cầu đặt lịch</strong>, chưa phải đơn chốt chính thức và chưa phát sinh thanh toán.</p>
+        <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;">Nhân viên Cao Hiển Studio sẽ sớm liên hệ trực tiếp qua điện thoại/Zalo để tư vấn, chốt buổi chụp và gửi hợp đồng trước khi bạn đặt cọc.</p>
+        <p style="margin: 0; font-size: 14px; color: #555;">Nếu cần hỗ trợ gấp, vui lòng liên hệ Hotline <strong>0979 7676 02</strong> hoặc Fanpage Cao Hiển Studio.</p>
       </div>
     `;
 
-    const mailOptions = {
-      to: customer.email,
-      subject: `[Cao Hien Studio] Xác nhận đặt lịch chụp ảnh thành công (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
-      html: baseTemplate("Xác Nhận Đặt Lịch Thành Công", content),
-    };
-
-    await sendMail(mailOptions);
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
+      subject: `[Cao Hien Studio] Gửi yêu cầu đặt lịch thành công (Mã đơn: #${bookingCode})`,
+      html: baseTemplate("Gửi Yêu Cầu Đặt Lịch Thành Công", content),
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
   } catch (error) {
-    console.error("Lỗi gửi email xác nhận đặt lịch:", error);
+    console.error("Lỗi gửi email xác nhận yêu cầu đặt lịch cho khách:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// Gửi email báo admin khi hệ thống ghi nhận đơn đặt lịch mới.
 /**
- * Hàm gửi email thông báo có đơn mới cho Admin.
- * Xử lý: Gửi thông tin đơn mới để Admin vào xác nhận và lên hợp đồng.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {Object} customer - Thông tin khách hàng
+ * Gửi email thông báo có Yêu cầu đặt lịch mới cho Admin (ADMIN_EMAIL).
  */
 exports.sendBookingSuccessToAdminEmail = async (booking, customer) => {
   try {
     const adminEmail = process.env.ADMIN_EMAIL;
-    if (!adminEmail) return;
+    if (!isDeliverableEmail(adminEmail)) {
+      return { sent: false, skipped_reason: "NO_ADMIN_EMAIL" };
+    }
 
     const customerInfo = customer || {
       full_name: booking.customer_full_name || "Khách hàng",
       email: booking.customer_email || "",
       phone: booking.customer_phone || "",
     };
-
-    const formatList = (strList) => strList.map(item => `- ${item}`).join("<br/>");
-    const mainServiceName = formatMainServicesList(booking);
-    const addonNames = booking.extra_service_ids && booking.extra_service_ids.length > 0
-      ? formatList(booking.extra_service_ids.map(s => s.name))
-      : "Không có";
+    const bookingCode = formatBookingCode(booking._id);
+    const adminDetailUrl = `${getFrontendUrl()}/admin/orders/${booking._id}`;
 
     const content = `
-      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">Hệ thống vừa ghi nhận một đơn đặt lịch chụp ảnh mới từ khách hàng <strong>${customerInfo.full_name || "Khách hàng"}</strong>.</p>
+      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 22px;">
+        Hệ thống vừa ghi nhận một <strong>yêu cầu đặt lịch mới</strong> từ khách hàng <strong>${escapeHtml(customerInfo.full_name || "Khách hàng")}</strong>.
+      </p>
 
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Thông Tin Đơn Đặt Lịch</h3>
-      ${renderTable([
-        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
-        { label: "Khách hàng", value: `${customerInfo.full_name || "Khách hàng"} <br/> <a href="tel:${customerInfo.phone}" style="color: #222; text-decoration: none;">${customerInfo.phone || ""}</a> | <a href="mailto:${customerInfo.email}" style="color: #BFA16A; text-decoration: none;">${customerInfo.email || ""}</a>` },
-        { label: "Gói dịch vụ chính", value: mainServiceName },
-        { label: "Gói đi kèm", value: addonNames },
-        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
-        { label: "Thời gian chụp", value: formatShootingSessionForContract(booking, booking.shooting_session) },
-        { label: "Địa điểm", value: booking.location },
-        ...(booking.shooting_type === "OUTDOOR" ? [
-          { label: "Khoảng cách một chiều", value: booking.travel_distance_km != null ? `${booking.travel_distance_km} km` : "Studio xác nhận" },
-          { label: "Phụ thu di chuyển", value: booking.travel_surcharge_status === "QUOTE_REQUIRED" ? "Studio xác nhận" : formatCurrency(booking.travel_surcharge_amount || 0) },
-        ] : []),
-        ...(booking.note ? [{ label: "Ghi chú khách hàng", value: booking.note }] : []),
-        { label: "Tổng tiền", value: formatCurrency(booking.total_amount) },
-        { label: "Trạng thái", value: `<span style="color: #BFA16A; font-weight: bold;">${getStatusText(booking.status)}</span>` }
-      ])}
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Thông Tin Yêu Cầu Đặt Lịch</h3>
+      ${renderTable(
+        buildBookingDetailRows(booking, {
+          includeCustomer: true,
+          customer: customerInfo,
+          includeDeposit: true,
+          depositLabel: "Tiền cọc dự kiến",
+          includeContractNote: false,
+        }),
+      )}
+
+      <div style="margin-top: 24px; text-align: center;">
+        <a href="${adminDetailUrl}" style="display: inline-block; padding: 11px 24px; background-color: #2F2F2F; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px;">Mở Chi Tiết Đơn &amp; Lập Hợp Đồng</a>
+      </div>
     `;
 
-    const mailOptions = {
-      to: adminEmail,
-      subject: `[Cao Hien Studio - Admin] Đơn đặt lịch chụp ảnh mới (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
-      html: baseTemplate("Có Đơn Đặt Lịch Mới", content),
-    };
-
-    await sendMail(mailOptions);
+    await sendMail({
+      to: adminEmail.trim(),
+      subject: `[Cao Hien Studio - Admin] Yêu cầu đặt lịch mới (Mã đơn: #${bookingCode})`,
+      html: baseTemplate("Có Yêu Cầu Đặt Lịch Mới", content),
+    });
+    return { sent: true, recipient: adminEmail.trim() };
   } catch (error) {
-    console.error("Lỗi gửi email báo đơn mới cho admin:", error);
+    console.error("Lỗi gửi email báo yêu cầu đặt lịch mới cho admin:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// 2. Gửi mail hợp đồng
-// Gửi email hợp đồng, link xác nhận và hướng dẫn thanh toán cho khách hàng.
+// ==========================================
+// 2. MỤC 2 & 4.1 — GỬI HỢP ĐỒNG + LINK/QR CHO KHÁCH
+// ==========================================
+
 /**
- * Hàm gửi email chứa hợp đồng và hướng dẫn thanh toán cho khách hàng.
- * Xử lý: Đính kèm URL hợp đồng, file PDF và hướng dẫn thanh toán tiền cọc.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {Object} customer - Thông tin khách hàng
- * @param {Object} data - Dữ liệu kèm theo (contractLink, pdfUrl)
+ * Gửi email chứa link hợp đồng, link PDF, mã QR inline và hướng dẫn đặt cọc cho khách hàng.
+ * Nếu đơn đã CONFIRMED và Admin cập nhật lại hợp đồng (isUpdateAfterConfirmed = true),
+ * chỉ gửi thông báo cập nhật hợp đồng mới mà không yêu cầu đặt cọc lại.
  */
-exports.sendContractEmail = async (booking, customer, data) => {
+exports.sendContractEmail = async (booking, customer, data = {}) => {
   try {
-    if (!customer?.email) return;
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
 
-    const { contractLink, pdfUrl } = data;
-
-    // Nội dung chuyển khoản gợi ý
+    const { contractLink, pdfUrl, qrCodeDataUrl, isUpdateAfterConfirmed = false } = data;
     const bookingCode = formatBookingCode(booking._id);
-    const customerPhone = customer.phone || "";
+    const customerPhone = customer.phone || booking.customer_phone || "";
     const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
-    const depositAmount = booking.deposit_amount || 0;
+    const totalAmount = Number(booking.total_amount || 0);
+    const depositAmount =
+      booking.deposit_amount !== undefined && booking.deposit_amount !== null
+        ? Number(booking.deposit_amount)
+        : Math.round((totalAmount * Number(booking.deposit_percent || 30)) / 100);
 
-    const content = `
-      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${customer.full_name}</strong>,</p>
-      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">Cao Hiển Studio đã chuẩn bị xong hợp đồng cho lịch chụp của bạn. Vui lòng kiểm tra và xác nhận hợp đồng để giữ lịch.</p>
+    const qrAttachment = buildInlineQrAttachment(qrCodeDataUrl, bookingCode);
+    const attachments = qrAttachment ? [qrAttachment] : [];
 
-      <div style="background-color: #f9f9f9; padding: 20px; border-radius: 8px; margin: 20px 0; text-align: center; border: 1px solid #eee;">
-        <h3 style="color: #BFA16A; margin: 0 0 15px 0; font-size: 18px;">Xác nhận hợp đồng trực tuyến</h3>
-        <a href="${contractLink}" style="display: inline-block; padding: 12px 24px; background-color: #BFA16A; color: white; text-decoration: none; border-radius: 4px; font-weight: bold; font-size: 15px;">Xem và Xác Nhận Hợp Đồng</a>
+    const qrBlock = qrAttachment
+      ? `
+        <div style="margin: 18px auto 16px auto; display: inline-block; padding: 12px; background: #ffffff; border: 1px solid #e8dcc8; border-radius: 10px;">
+          <img src="cid:contract-qr" alt="Mã QR Hợp đồng #${bookingCode}" width="180" height="180" style="display: block; width: 180px; height: 180px;" />
+          <p style="margin: 8px 0 0 0; font-size: 12px; color: #888;">Quét mã QR để mở nhanh hợp đồng trực tuyến</p>
+        </div>
+      `
+      : "";
 
-        ${pdfUrl ? `<p style="margin-top: 15px; font-size: 14px;"><a href="${pdfUrl}" style="color: #555; text-decoration: underline;">Tải xuống file PDF hợp đồng</a></p>` : ''}
-      </div>
+    const introText = isUpdateAfterConfirmed
+      ? "Cao Hiển Studio vừa <strong>cập nhật lại hợp đồng</strong> theo thông tin mới nhất cho lịch chụp của bạn. Bạn có thể xem trực tuyến hoặc tải bản PDF bên dưới."
+      : "Cao Hiển Studio đã chuẩn bị xong <strong>hợp đồng dịch vụ nhiếp ảnh</strong> cho lịch chụp của bạn. Vui lòng kiểm tra thông tin hợp đồng và hoàn tất đặt cọc để giữ lịch chính thức.";
 
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch</h3>
-      ${renderTable([
-        { label: "Mã đơn", value: `#${bookingCode}` },
-        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
-        { label: "Thời gian", value: formatShootingSessionForContract(booking, booking.shooting_session) },
-        { label: "Địa điểm", value: booking.location },
-        { label: "Tổng tiền", value: formatCurrency(booking.total_amount) },
-        { label: "Tiền cọc cần TT", value: formatCurrency(booking.deposit_amount) },
-      ])}
-
+    const paymentGuideBlock = isUpdateAfterConfirmed
+      ? ""
+      : `
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Hướng Dẫn Thanh Toán Tiền Cọc</h3>
       <div style="background-color: #fffbe6; border-left: 4px solid #faad14; padding: 15px; margin-top: 10px; border-radius: 4px;">
-        <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;">✅ <strong>Thanh toán tiền mặt:</strong> Tại địa chỉ Cao Hiển Studio.</p>
-        <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;">✅ <strong>Chuyển khoản:</strong> Theo QR code hoặc thông tin tài khoản được cung cấp trên trang hợp đồng.</p>
-        <p style="margin: 0 0 8px 0; font-size: 14px; color: #333;"><strong>Nội dung CK gợi ý:</strong> <code style="background:#f5f5f5;padding:2px 8px;border-radius:4px;font-size:13px;">${transferContent}</code></p>
+        <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;">✅ <strong>Thanh toán tiền mặt:</strong> Trực tiếp tại Cao Hiển Studio.</p>
+        <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;">✅ <strong>Chuyển khoản ngân hàng:</strong> Quét mã QR thanh toán trên trang hợp đồng trực tuyến.</p>
+        <p style="margin: 0 0 8px 0; font-size: 14px; color: #333;"><strong>Nội dung CK gợi ý:</strong> <code style="background:#f5f5f5;padding:2px 8px;border-radius:4px;font-size:13px;">${escapeHtml(transferContent)}</code></p>
         <p style="margin: 0 0 8px 0; font-size: 14px; color: #555;">Số tiền cọc: <strong style="color: #BFA16A; font-size: 16px;">${formatCurrency(depositAmount)}</strong></p>
-        <p style="margin: 0; font-size: 13px; color: #888;">Sau khi chuyển khoản, vui lòng gửi bill qua Zalo để studio đối soát và xác nhận.</p>
+        <p style="margin: 0; font-size: 13px; color: #888;">Sau khi chuyển khoản, vui lòng gửi bill / ảnh màn hình giao dịch qua Zalo của Studio để đối soát và xác nhận giữ lịch chính thức.</p>
       </div>
 
-      <div style="background-color: #fffbe6; border-left: 4px solid #faad14; padding: 15px; margin-top: 20px; border-radius: 4px;">
-        <p style="margin: 0; font-size: 14px; color: #d48806;">Lưu ý: Hợp đồng chỉ có hiệu lực và lịch chụp chỉ được giữ chính thức sau khi bạn xác nhận <strong>và</strong> Cao Hiển Studio ghi nhận đã nhận tiền cọc.</p>
+      <div style="background-color: #fcf9f2; border-left: 4px solid #BFA16A; padding: 14px; margin-top: 16px; border-radius: 4px;">
+        <p style="margin: 0; font-size: 13.5px; color: #7a5c1d;">Lưu ý: Lịch chụp chỉ được giữ chính thức sau khi Cao Hiển Studio xác nhận đã nhận tiền cọc.</p>
       </div>
     `;
 
-    const mailOptions = {
-      to: customer.email,
-      subject: `[Cao Hien Studio] Hợp đồng dịch vụ nhiếp ảnh (Mã đơn: #${bookingCode})`,
-      html: baseTemplate("Hợp Đồng Dịch Vụ Nhiếp Ảnh", content),
-    };
+    const content = `
+      <p style="font-size: 16px; margin-bottom: 16px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
+      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 22px;">${introText}</p>
 
-    await sendMail(mailOptions);
+      <div style="background-color: #f9f9f9; padding: 22px 20px; border-radius: 8px; margin: 20px 0; text-align: center; border: 1px solid #eee;">
+        <h3 style="color: #BFA16A; margin: 0 0 12px 0; font-size: 17px;">${isUpdateAfterConfirmed ? "Hợp đồng đã được cập nhật" : "Xem hợp đồng &amp; QR thanh toán"}</h3>
+        ${qrBlock}
+        <div style="margin-top: 8px;">
+          <a href="${contractLink}" style="display: inline-block; padding: 12px 26px; background-color: #BFA16A; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 15px;">Xem Hợp Đồng Trực Tuyến</a>
+        </div>
+        ${pdfUrl ? `<p style="margin: 14px 0 0 0; font-size: 14px;"><a href="${pdfUrl}" style="color: #555; text-decoration: underline;">Tải xuống file PDF hợp đồng</a></p>` : ""}
+      </div>
+
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 24px; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch</h3>
+      ${renderTable(
+        buildBookingDetailRows(booking, {
+          includeDeposit: true,
+          depositLabel: "Tiền cọc cần thanh toán",
+        }),
+      )}
+
+      ${paymentGuideBlock}
+    `;
+
+    const title = isUpdateAfterConfirmed
+      ? "Cập Nhật Hợp Đồng Dịch Vụ"
+      : "Hợp Đồng Dịch Vụ Nhiếp Ảnh";
+    const subject = isUpdateAfterConfirmed
+      ? `[Cao Hien Studio] Cập nhật hợp đồng dịch vụ (Mã đơn: #${bookingCode})`
+      : `[Cao Hien Studio] Hợp đồng & Hướng dẫn đặt cọc (Mã đơn: #${bookingCode})`;
+
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
+      subject,
+      html: baseTemplate(title, content),
+      attachments,
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
   } catch (error) {
     console.error("Lỗi gửi email hợp đồng:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// 2b. Gửi mail xác nhận đã nhận tiền cọc (admin xác nhận thủ công).
+// ==========================================
+// 3. MỤC 3 & 4.2 — XÁC NHẬN ĐẶT CỌC THÀNH CÔNG
+// ==========================================
+
 /**
- * Hàm gửi email thông báo đã xác nhận đặt lịch chính thức cho khách hàng.
- * GỬi khi admin ghi nhận đã nhận tiền cọc (CASH hoặc TRANSFER).
- * @param {Object} booking - Thông tin đơn đặt lịch (status = CONFIRMED)
- * @param {Object} customer - Thông tin khách hàng
- * @param {Object} data - { contractLink, pdfUrl, payment_method, confirmedAmount }
+ * Gửi email thông báo xác nhận đã nhận tiền cọc & chốt lịch chính thức kèm đầy đủ chi tiết đơn.
  */
-exports.sendDepositConfirmedEmail = async (booking, customer, data) => {
+exports.sendDepositConfirmedEmail = async (booking, customer, data = {}) => {
   try {
-    if (!customer?.email) return;
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
 
     const { contractLink, pdfUrl, payment_method, confirmedAmount } = data;
     const bookingCode = formatBookingCode(booking._id);
-    const methodLabel = payment_method === "CASH" ? "Tiền mặt" : "Chuyển khoản";
+    const methodLabel =
+      payment_method === "CASH"
+        ? "Tiền mặt tại Studio"
+        : payment_method === "TRANSFER"
+          ? "Chuyển khoản ngân hàng"
+          : "Thanh toán trực tiếp";
+    const totalAmount = Number(booking.total_amount || 0);
+    const paidAmount = Number(confirmedAmount || 0);
+    const remainingAmount = Math.max(0, totalAmount - paidAmount);
 
-    const content = `
-      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${customer.full_name}</strong>,</p>
-      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">
-        Cao Hiển Studio xác nhận đã nhận <strong>tiền cọc</strong> cho lịch chụp của bạn. Lịch chụp đã được <strong>giữ chính thức</strong>!
-      </p>
-
-      <div style="background-color: #f6ffed; border: 1px solid #b7eb8f; border-radius: 8px; padding: 20px; margin: 20px 0; text-align: center;">
-        <span style="font-size: 14px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Trạng thái đơn</span>
-        <h3 style="color: #52c41a; margin: 10px 0 0 0; font-size: 22px;">ĐẶT LỊCH THÀNH CÔNG - ĐÃ XÁC NHẬN</h3>
-      </div>
-
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Thông Tin Thanh Toán</h3>
-      ${renderTable([
-        { label: "Phương thức", value: methodLabel },
-        { label: "Số tiền cọc", value: `<strong style="color:#BFA16A;font-size:16px;">${formatCurrency(confirmedAmount)}</strong>` },
-        { label: "Ngày ghi nhận", value: moment().utcOffset(7).format("DD/MM/YYYY HH:mm") },
-      ])}
-
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
-      ${renderTable([
-        { label: "Mã đơn", value: `#${bookingCode}` },
-        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
-        { label: "Thời gian", value: formatShootingSessionForContract(booking, booking.shooting_session) },
-        { label: "Địa điểm", value: booking.location },
-        { label: "Tổng hợp đồng", value: formatCurrency(booking.total_amount) },
-      ])}
-
-      ${contractLink ? `
-      <div style="background-color: #f9f9f9; padding: 16px; border-radius: 8px; margin: 20px 0; text-align: center; border: 1px solid #eee;">
-        <a href="${contractLink}" style="display: inline-block; padding: 10px 20px; background-color: #BFA16A; color: white; text-decoration: none; border-radius: 4px; font-weight: bold;">Xem hợp đồng</a>
-        ${pdfUrl ? `<p style="margin-top: 12px; font-size: 14px;"><a href="${pdfUrl}" style="color: #555; text-decoration: underline;">Tải xuống PDF hợp đồng</a></p>` : ''}
-      </div>
-      ` : ''}
-
+    const remainingBlock =
+      remainingAmount > 0
+        ? `
       <div style="background-color: #e6f7ff; border-left: 4px solid #1890ff; padding: 15px; margin-top: 20px; border-radius: 4px;">
-        <p style="margin: 0 0 6px 0; font-size: 14px; color: #0050b3;">Phần tiền còn lại (${formatCurrency(booking.total_amount - confirmedAmount)}) sẽ được thanh toán sau 3–4 ngày kể từ ngày chụp (khi nhận ảnh gốc).</p>
-        <p style="margin: 0; font-size: 14px; color: #0050b3;">Hẹn gặp bạn vào ngày chụp! Đừng quên có mặt đúng giờ nhé.</p>
+        <p style="margin: 0 0 6px 0; font-size: 14px; color: #0050b3;">Phần tiền còn lại (<strong>${formatCurrency(remainingAmount)}</strong>) sẽ được thanh toán sau 3–4 ngày kể từ ngày chụp (khi nhận ảnh gốc / sản phẩm).</p>
+        <p style="margin: 0; font-size: 14px; color: #0050b3;">Hẹn gặp bạn vào ngày chụp! Vui lòng có mặt đúng giờ để buổi chụp diễn ra trọn vẹn nhất.</p>
+      </div>
+    `
+        : `
+      <div style="background-color: #f6ffed; border-left: 4px solid #52c41a; padding: 15px; margin-top: 20px; border-radius: 4px;">
+        <p style="margin: 0 0 6px 0; font-size: 14px; color: #237804;"><strong>Đơn hàng của bạn đã được thanh toán đủ 100% giá trị.</strong></p>
+        <p style="margin: 0; font-size: 14px; color: #237804;">Hẹn gặp bạn vào ngày chụp! Vui lòng có mặt đúng giờ để buổi chụp diễn ra trọn vẹn nhất.</p>
       </div>
     `;
 
-    const mailOptions = {
-      to: customer.email,
-      subject: `[Cao Hien Studio] Xác nhận đặt lịch chính thức (Mã đơn: #${bookingCode})`,
-      html: baseTemplate("Xác Nhận Đặt Lịch Chính Thức", content),
-    };
+    const content = `
+      <p style="font-size: 16px; margin-bottom: 16px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
+      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 22px;">
+        Cao Hiển Studio xác nhận đã nhận <strong>khoản thanh toán cọc</strong> cho lịch chụp của bạn. Lịch chụp đã được <strong>giữ chính thức</strong>!
+      </p>
 
-    await sendMail(mailOptions);
+      <div style="background-color: #f6ffed; border: 1px solid #b7eb8f; border-radius: 8px; padding: 20px; margin: 20px 0; text-align: center;">
+        <span style="font-size: 13px; color: #666; text-transform: uppercase; letter-spacing: 1px;">Trạng thái đơn</span>
+        <h3 style="color: #52c41a; margin: 8px 0 0 0; font-size: 21px;">ĐẶT CỌC THÀNH CÔNG — ĐÃ CHỐT LỊCH</h3>
+      </div>
+
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 24px; margin-bottom: 10px;">Thông Tin Thanh Toán</h3>
+      ${renderTable([
+        { label: "Phương thức", value: methodLabel },
+        { label: "Số tiền đã nhận", value: `<strong style="color:#389e0d;font-size:16px;">${formatCurrency(paidAmount)}</strong>` },
+        { label: "Số tiền còn lại", value: `<strong style="color:${remainingAmount > 0 ? "#cf1322" : "#389e0d"};">${formatCurrency(remainingAmount)}</strong>` },
+        { label: "Thời điểm ghi nhận", value: moment().utcOffset(7).format("HH:mm DD/MM/YYYY") },
+      ])}
+
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 24px; margin-bottom: 10px;">Thông Tin Chi Tiết Đơn Đặt Lịch</h3>
+      ${renderTable(
+        buildBookingDetailRows(booking, {
+          includeDeposit: true,
+          depositLabel: "Tiền cọc quy định",
+          statusColor: "#1677ff",
+        }),
+      )}
+
+      ${contractLink ? `
+      <div style="background-color: #f9f9f9; padding: 18px; border-radius: 8px; margin: 22px 0; text-align: center; border: 1px solid #eee;">
+        <a href="${contractLink}" style="display: inline-block; padding: 11px 24px; background-color: #BFA16A; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">Xem Hợp Đồng Điện Tử</a>
+        ${pdfUrl ? `<p style="margin: 12px 0 0 0; font-size: 14px;"><a href="${pdfUrl}" style="color: #555; text-decoration: underline;">Tải xuống PDF hợp đồng</a></p>` : ""}
+      </div>
+      ` : ""}
+
+      ${remainingBlock}
+    `;
+
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
+      subject: `[Cao Hien Studio] Xác nhận đặt cọc thành công & Chốt lịch (Mã đơn: #${bookingCode})`,
+      html: baseTemplate("Xác Nhận Đặt Cọc Thành Công", content),
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
   } catch (error) {
     console.error("Lỗi gửi email xác nhận nhận cọc:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// 3. Gửi mail khi thay đổi trạng thái
-// Gửi email khi trạng thái quan trọng của đơn thay đổi.
 /**
- * Hàm gửi email khi trạng thái đơn hàng thay đổi.
- * Xử lý: Gửi thông báo khi đơn được xác nhận, hoàn thành hoặc bị hủy.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {Object} customer - Thông tin khách hàng
+ * Gửi email thông báo "Cập nhật thông tin đơn đặt lịch & Hợp đồng mới" sau khi đơn đã CONFIRMED.
+ * Gồm: Tóm tắt các mục vừa thay đổi (cũ -> mới), chi tiết đơn mới nhất, tài chính (Tổng / Đã cọc / Còn lại mới),
+ * kèm mã QR inline, link xem hợp đồng trực tuyến và link tải file PDF mới.
+ */
+exports.sendBookingUpdatedContractEmail = async (booking, customer, data = {}) => {
+  try {
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
+
+    const { contractLink, pdfUrl, qrCodeDataUrl, paidAmount = 0, changes = [] } = data;
+    const bookingCode = formatBookingCode(booking._id);
+    const totalAmount = Number(booking.total_amount || 0);
+    const paid = Number(paidAmount || 0);
+    const remainingAmount = Math.max(0, totalAmount - paid);
+
+    const qrAttachment = buildInlineQrAttachment(qrCodeDataUrl, bookingCode);
+    const attachments = qrAttachment ? [qrAttachment] : [];
+
+    const validChanges = Array.isArray(changes)
+      ? changes
+          .filter((item) => item && item.label && (item.before !== undefined || item.after !== undefined))
+          .slice(0, 12)
+      : [];
+
+    const changesBlock =
+      validChanges.length > 0
+        ? `
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 22px; margin-bottom: 10px;">Nội Dung Vừa Thay Đổi</h3>
+      <div style="background-color: #fcf9f2; border: 1px solid #eadcc2; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+          ${validChanges
+            .map(
+              (c) => `
+            <tr>
+              <td style="padding: 6px 0; color: #666; width: 150px; vertical-align: top;">${escapeHtml(c.label)}:</td>
+              <td style="padding: 6px 0; color: #222;">
+                <span style="color: #999; text-decoration: line-through;">${escapeHtml(c.before || "Không có")}</span>
+                <span style="color: #BFA16A; font-weight: bold; margin: 0 6px;">&rarr;</span>
+                <strong style="color: #222;">${escapeHtml(c.after || "Không có")}</strong>
+              </td>
+            </tr>
+          `,
+            )
+            .join("")}
+        </table>
+      </div>
+    `
+        : "";
+
+    const qrBlock = qrAttachment
+      ? `
+        <div style="margin: 16px auto 14px auto; display: inline-block; padding: 12px; background: #ffffff; border: 1px solid #e8dcc8; border-radius: 10px;">
+          <img src="cid:contract-qr" alt="Mã QR Hợp đồng mới #${bookingCode}" width="172" height="172" style="display: block; width: 172px; height: 172px;" />
+          <p style="margin: 8px 0 0 0; font-size: 12px; color: #888;">Quét mã QR để xem hợp đồng mới nhất</p>
+        </div>
+      `
+      : "";
+
+    const remainingNote =
+      remainingAmount > 0
+        ? `
+      <div style="background-color: #e6f7ff; border-left: 4px solid #1890ff; padding: 14px 16px; margin-top: 20px; border-radius: 4px;">
+        <p style="margin: 0 0 6px 0; font-size: 14px; color: #0050b3;">Khoản tiền cọc đã đóng của bạn vẫn được giữ nguyên (<strong>${formatCurrency(paid)}</strong>). Phần còn lại (<strong>${formatCurrency(remainingAmount)}</strong>) sẽ thanh toán sau 3–4 ngày kể từ ngày chụp (khi bàn giao ảnh gốc).</p>
+        <p style="margin: 0; font-size: 13.5px; color: #0050b3;">Nếu cần trao đổi thêm, vui lòng liên hệ Hotline <strong>0979 7676 02</strong> hoặc Fanpage Cao Hiển Studio.</p>
+      </div>
+    `
+        : `
+      <div style="background-color: #f6ffed; border-left: 4px solid #52c41a; padding: 14px 16px; margin-top: 20px; border-radius: 4px;">
+        <p style="margin: 0 0 6px 0; font-size: 14px; color: #237804;"><strong>Đơn hàng của bạn đã được thanh toán đủ 100% giá trị.</strong></p>
+        <p style="margin: 0; font-size: 13.5px; color: #237804;">Nếu cần trao đổi thêm, vui lòng liên hệ Hotline <strong>0979 7676 02</strong> hoặc Fanpage Cao Hiển Studio.</p>
+      </div>
+    `;
+
+    const content = `
+      <p style="font-size: 16px; margin-bottom: 16px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
+      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 20px;">
+        Cao Hiển Studio xin thông báo đơn đặt lịch mã <strong>#${bookingCode}</strong> của bạn đã được <strong>cập nhật thành công</strong> theo thỏa thuận giữa hai bên. Hợp đồng điện tử (PDF) cũng đã được phát hành lại theo thông tin mới nhất.
+      </p>
+
+      ${changesBlock}
+
+      <div style="background-color: #f9f9f9; padding: 20px; border-radius: 8px; margin: 20px 0; text-align: center; border: 1px solid #eee;">
+        <h3 style="color: #BFA16A; margin: 0 0 10px 0; font-size: 17px;">Hợp Đồng Mới Đã Được Cập Nhật</h3>
+        ${qrBlock}
+        ${contractLink ? `<div style="margin-top: 8px;"><a href="${contractLink}" style="display: inline-block; padding: 12px 26px; background-color: #BFA16A; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 15px;">Xem Hợp Đồng Mới</a></div>` : ""}
+        ${pdfUrl ? `<p style="margin: 12px 0 0 0; font-size: 14px;"><a href="${pdfUrl}" style="color: #555; text-decoration: underline;">Tải xuống file PDF hợp đồng mới</a></p>` : ""}
+      </div>
+
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 24px; margin-bottom: 10px;">Tài Chính Sau Cập Nhật</h3>
+      ${renderTable([
+        { label: "Tổng giá trị mới", value: `<strong>${formatCurrency(totalAmount)}</strong>` },
+        { label: "Đã thanh toán (cọc)", value: `<strong style="color:#389e0d;">${formatCurrency(paid)}</strong>` },
+        { label: "Còn lại cần tất toán", value: `<strong style="color:${remainingAmount > 0 ? "#cf1322" : "#389e0d"};">${formatCurrency(remainingAmount)}</strong>` },
+      ])}
+
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 24px; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch Mới Nhất</h3>
+      ${renderTable(
+        buildBookingDetailRows(booking, {
+          includeDeposit: false,
+          statusColor: "#1677ff",
+        }),
+      )}
+
+      ${remainingNote}
+    `;
+
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
+      subject: `[Cao Hien Studio] Cập nhật thông tin đơn đặt lịch & Hợp đồng mới (Mã đơn: #${bookingCode})`,
+      html: baseTemplate("Cập Nhật Đơn & Hợp Đồng Mới", content),
+      attachments,
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
+  } catch (error) {
+    console.error("Lỗi gửi email cập nhật đơn & hợp đồng mới:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
+  }
+};
+
+// ==========================================
+// 4. MỤC 5 — HỦY YÊU CẦU / HỦY ĐƠN HÀNG (KHÁCH + ADMIN)
+// ==========================================
+
+/**
+ * Gửi đồng thời 2 email khi hủy đơn:
+ *  - Thông báo hủy thành công cho Khách hàng (User/Guest)
+ *  - Thông báo đơn đã bị hủy cho Admin (ghi rõ Khách hay Admin hủy)
+ */
+exports.sendBookingCanceledEmails = async (booking, customer, options = {}) => {
+  const { canceledBy = "ADMIN", previousStatus = "", reason = "" } = options;
+  const bookingCode = formatBookingCode(booking._id);
+  const isCustomerAction = canceledBy === "CUSTOMER";
+  const customerInfo = customer || {
+    full_name: booking.customer_full_name || "Khách hàng",
+    email: booking.customer_email || "",
+    phone: booking.customer_phone || "",
+  };
+
+  const prevStatusLabel = previousStatus ? getStatusText(previousStatus) : "";
+  const isRequestOnly = previousStatus === "REQUESTED";
+
+  const sendToCustomer = async () => {
+    try {
+      if (!isDeliverableEmail(customerInfo.email)) {
+        return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+      }
+
+      const bookingUrl = `${getFrontendUrl()}/booking`;
+      const headline = isCustomerAction
+        ? isRequestOnly
+          ? "Hủy Yêu Cầu Đặt Lịch Thành Công"
+          : "Hủy Đơn Đặt Lịch Thành Công"
+        : "Thông Báo Hủy Đơn Đặt Lịch";
+
+      const intro = isCustomerAction
+        ? `Yêu cầu hủy ${isRequestOnly ? "yêu cầu đặt lịch" : "đơn đặt lịch"} mã <strong>#${bookingCode}</strong> của bạn đã được xử lý <strong>thành công</strong>.`
+        : `Cao Hiển Studio xin thông báo đơn đặt lịch mã <strong>#${bookingCode}</strong> của bạn đã được <strong>hủy</strong>.`;
+
+      const noteBox = isCustomerAction
+        ? `
+          <div style="background-color: #fcf9f2; border-left: 4px solid #BFA16A; padding: 15px; margin-top: 22px; border-radius: 4px;">
+            <p style="margin: 0 0 10px 0; font-size: 14px; color: #555;">Bất cứ khi nào bạn cần đặt lại lịch chụp mới, Cao Hiển Studio luôn sẵn sàng phục vụ.</p>
+            <a href="${bookingUrl}" style="display: inline-block; padding: 9px 18px; background-color: #BFA16A; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 13px;">Đặt Lịch Mới</a>
+          </div>
+        `
+        : `
+          <div style="background-color: #fff1f0; border-left: 4px solid #ff4d4f; padding: 15px; margin-top: 22px; border-radius: 4px;">
+            <p style="margin: 0; font-size: 14px; color: #cf1322;">Nếu bạn không phải là người yêu cầu hủy đơn hoặc cần hỗ trợ thêm, vui lòng liên hệ trực tiếp Cao Hiển Studio qua Hotline <strong>0979 7676 02</strong> hoặc Fanpage.</p>
+          </div>
+        `;
+
+      const content = `
+        <p style="font-size: 16px; margin-bottom: 16px; color: #333;">Xin chào <strong>${escapeHtml(customerInfo.full_name || "Quý khách")}</strong>,</p>
+        <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 22px;">${intro}</p>
+
+        <div style="background-color: #fff1f0; border: 1px solid #ffa39e; padding: 16px; border-radius: 8px; margin: 18px 0; text-align: center;">
+          <span style="font-size: 13px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Trạng thái hiện tại</span>
+          <h3 style="color: #ff4d4f; margin: 8px 0 0 0; font-size: 20px;">ĐÃ HỦY</h3>
+        </div>
+
+        <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 22px; margin-bottom: 10px;">Chi Tiết Đơn Đã Hủy</h3>
+        ${renderTable([
+          ...buildBookingDetailRows({ ...booking, status: "CANCELED" }, { statusColor: "#ff4d4f" }),
+          ...(reason ? [{ label: "Lý do hủy", value: formatMultilineHtml(reason) }] : []),
+        ])}
+
+        ${noteBox}
+      `;
+
+      const subject = isCustomerAction
+        ? `[Cao Hien Studio] Hủy ${isRequestOnly ? "yêu cầu đặt lịch" : "đơn đặt lịch"} thành công (Mã đơn: #${bookingCode})`
+        : `[Cao Hien Studio] Thông báo hủy đơn đặt lịch (Mã đơn: #${bookingCode})`;
+
+      await sendMail({
+        to: customerInfo.email.trim().toLowerCase(),
+        subject,
+        html: baseTemplate(headline, content),
+      });
+      return { sent: true, recipient: customerInfo.email.trim().toLowerCase() };
+    } catch (error) {
+      console.error("Lỗi gửi email thông báo hủy đơn cho khách:", error);
+      return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
+    }
+  };
+
+  const sendToAdmin = async () => {
+    try {
+      const adminEmail = process.env.ADMIN_EMAIL;
+      if (!isDeliverableEmail(adminEmail)) {
+        return { sent: false, skipped_reason: "NO_ADMIN_EMAIL" };
+      }
+
+      const actorText = isCustomerAction
+        ? "Khách hàng tự hủy trên website"
+        : "Quản trị viên hủy đơn";
+
+      const content = `
+        <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 20px;">
+          Đơn đặt lịch mã <strong>#${bookingCode}</strong> của khách hàng <strong>${escapeHtml(customerInfo.full_name || "Khách hàng")}</strong> vừa chuyển sang trạng thái <strong style="color: #ff4d4f;">ĐÃ HỦY</strong>.
+        </p>
+
+        <h3 style="font-size: 16px; color: #ff4d4f; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Thông Tin Hủy Đơn</h3>
+        ${renderTable([
+          { label: "Người thực hiện", value: `<strong>${actorText}</strong>` },
+          ...(prevStatusLabel ? [{ label: "Trạng thái trước khi hủy", value: escapeHtml(prevStatusLabel) }] : []),
+          ...(reason ? [{ label: "Lý do hủy", value: formatMultilineHtml(reason) }] : []),
+          { label: "Thời điểm hủy", value: moment().utcOffset(7).format("HH:mm DD/MM/YYYY") },
+        ])}
+
+        <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 22px; margin-bottom: 10px;">Chi Tiết Đơn Đã Hủy</h3>
+        ${renderTable(
+          buildBookingDetailRows(
+            { ...booking, status: "CANCELED" },
+            { includeCustomer: true, customer: customerInfo, statusColor: "#ff4d4f" },
+          ),
+        )}
+      `;
+
+      const title = isCustomerAction
+        ? "Khách Hàng Hủy Yêu Cầu Đặt Lịch"
+        : "Thông Báo Hủy Đơn Đặt Lịch";
+      const subject = isCustomerAction
+        ? `[Cao Hien Studio - Admin] Khách hàng đã hủy yêu cầu đặt lịch (Mã đơn: #${bookingCode})`
+        : `[Cao Hien Studio - Admin] Đơn đặt lịch đã bị hủy (Mã đơn: #${bookingCode})`;
+
+      await sendMail({
+        to: adminEmail.trim(),
+        subject,
+        html: baseTemplate(title, content),
+      });
+      return { sent: true, recipient: adminEmail.trim() };
+    } catch (error) {
+      console.error("Lỗi gửi email thông báo hủy đơn cho admin:", error);
+      return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
+    }
+  };
+
+  const [customerResult, adminResult] = await Promise.all([sendToCustomer(), sendToAdmin()]);
+  return { customer: customerResult, admin: adminResult };
+};
+
+// ==========================================
+// 5. CẬP NHẬT TRẠNG THÁI (COMPLETED), NHẮC LỊCH & DỜI LỊCH
+// ==========================================
+
+/**
+ * Gửi email khi trạng thái đơn hàng thay đổi (dùng cho COMPLETED / fallback).
  */
 exports.sendStatusChangeEmail = async (booking, customer) => {
   try {
-    if (!customer?.email) return;
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
 
     if (!["CONFIRMED", "COMPLETED", "CANCELED"].includes(booking.status)) {
-      return;
+      return { sent: false, skipped_reason: "STATUS_NOT_NOTIFIED" };
     }
 
     let statusMessage = "Đơn đặt lịch chụp ảnh của bạn vừa được cập nhật trạng thái mới.";
-    let statusColor = "#1890ff"; // blue
+    let statusColor = "#1890ff";
     let extraNote = "";
 
     if (booking.status === "CONFIRMED") {
@@ -359,7 +840,7 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
       `;
     } else if (booking.status === "CANCELED") {
       statusMessage = "Rất tiếc, đơn đặt lịch của bạn đã bị hủy.";
-      statusColor = "#ff4d4f"; // red
+      statusColor = "#ff4d4f";
       extraNote = `
         <div style="background-color: #fff1f0; border-left: 4px solid #ff4d4f; padding: 15px; margin-top: 25px; border-radius: 4px;">
           <p style="margin: 0; font-size: 14px; color: #cf1322;">Nếu bạn không phải là người yêu cầu hủy đơn hoặc cần biết thêm nguyên nhân chi tiết, vui lòng liên hệ trực tiếp với nhân viên của chúng tôi qua Fanpage hoặc Hotline để được hỗ trợ kịp thời.</p>
@@ -368,50 +849,43 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
     }
 
     const content = `
-      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${customer.full_name}</strong>,</p>
+      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
       <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">${statusMessage}</p>
 
       <div style="background-color: #f9f9f9; padding: 20px; border-radius: 8px; margin: 20px 0; text-align: center; border: 1px solid #eee;">
         <span style="font-size: 14px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Trạng thái hiện tại</span>
-        <h3 style="color: ${statusColor}; margin: 10px 0 0 0; font-size: 22px;">${getStatusText(booking.status)}</h3>
+        <h3 style="color: ${statusColor}; margin: 10px 0 0 0; font-size: 22px;">${escapeHtml(getStatusText(booking.status))}</h3>
       </div>
 
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
-      ${renderTable([
-        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
-        { label: "Ngày giờ chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY HH:mm") },
-        { label: "Địa điểm", value: booking.location }
-      ])}
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch</h3>
+      ${renderTable(buildBookingDetailRows(booking, { statusColor }))}
 
       ${extraNote}
     `;
 
-    const mailOptions = {
-      to: customer.email,
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
       subject: `[Cao Hien Studio] Thông báo cập nhật trạng thái đơn hàng (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Cập Nhật Trạng Thái", content),
-    };
-
-    await sendMail(mailOptions);
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
   } catch (error) {
     console.error("Lỗi gửi email cập nhật trạng thái:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// 3. Gửi mail nhắc nhở khách hàng (1 ngày trước ngày chụp)
-// Nhắc khách trước ngày chụp để họ chuẩn bị và đến đúng giờ.
 /**
- * Hàm gửi email nhắc nhở khách hàng trước ngày chụp (Cronjob).
- * Xử lý: Gửi nhắc lịch vào lúc 19:00 ngày hôm trước ngày chụp.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {Object} customer - Thông tin khách hàng
+ * Gửi email nhắc nhở khách hàng trước ngày chụp (Cronjob).
  */
 exports.sendReminderToCustomerEmail = async (booking, customer) => {
   try {
-    if (!customer?.email) return;
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
 
     const content = `
-      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${customer.full_name}</strong>,</p>
+      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
       <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">Cao Hiển Studio xin gửi lời nhắc về lịch chụp ảnh của bạn vào ngày mai.</p>
 
       <div style="background-color: #fffbe6; border-left: 4px solid #faad14; padding: 15px; margin: 20px 0; border-radius: 4px;">
@@ -422,36 +896,34 @@ exports.sendReminderToCustomerEmail = async (booking, customer) => {
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
         { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
-        { label: "Thời gian", value: formatVnDate(booking.start_time, "HH:mm DD/MM/YYYY") },
-        { label: "Địa điểm", value: booking.location }
+        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
+        { label: "Thời gian", value: escapeHtml(formatShootingSessionForContract(booking, booking.shooting_session)) },
+        { label: "Địa điểm", value: escapeHtml(booking.location || "Cao Hiển Studio") },
       ])}
 
       <p style="font-size: 15px; color: #555; margin-top: 25px;">Hẹn gặp lại bạn vào ngày mai!</p>
     `;
 
-    const mailOptions = {
-      to: customer.email,
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
       subject: `[Cao Hien Studio] Lịch chụp ảnh của bạn vào ngày mai (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Nhắc Nhở Lịch Chụp", content),
-    };
-
-    await sendMail(mailOptions);
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
   } catch (error) {
     console.error("Lỗi gửi email nhắc nhở khách hàng:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// 4. Gửi mail nhắc nhở Admin (Đầu ngày chụp)
-// Nhắc admin vào đầu ngày có lịch chụp cần thực hiện.
 /**
- * Hàm gửi email nhắc nhở cho Admin/Thợ chụp (Cronjob).
- * Xử lý: Gửi thông báo các lịch chụp ngày mai để chuẩn bị máy móc, thiết bị.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {String} adminEmail - Email của Admin
+ * Gửi email nhắc nhở cho Admin (Cronjob đầu ngày chụp).
  */
 exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
   try {
-    if (!adminEmail) return;
+    if (!isDeliverableEmail(adminEmail)) {
+      return { sent: false, skipped_reason: "NO_ADMIN_EMAIL" };
+    }
 
     const content = `
       <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">Hệ thống thông báo có lịch chụp cần thực hiện trong ngày hôm nay.</p>
@@ -459,8 +931,8 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
         { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
-        { label: "Thời gian", value: formatVnDate(booking.start_time, "HH:mm DD/MM/YYYY") },
-        { label: "Địa điểm", value: booking.location }
+        { label: "Thời gian", value: `${formatVnDate(booking.start_time, "HH:mm")} – ${formatVnDate(booking.end_time, "HH:mm")} (${formatVnDate(booking.start_time, "DD/MM/YYYY")})` },
+        { label: "Địa điểm", value: escapeHtml(booking.location || "Cao Hiển Studio") },
       ])}
 
       <div style="background-color: #fffbe6; border-left: 4px solid #BFA16A; padding: 15px; margin-top: 25px; border-radius: 4px;">
@@ -469,43 +941,31 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
       </div>
     `;
 
-    const mailOptions = {
-      to: adminEmail,
+    await sendMail({
+      to: adminEmail.trim(),
       subject: `[Cao Hien Studio - Admin] Danh sách lịch chụp cần thực hiện hôm nay (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Lịch Chụp Hôm Nay", content),
-    };
-
-    await sendMail(mailOptions);
+    });
+    return { sent: true, recipient: adminEmail.trim() };
   } catch (error) {
     console.error("Lỗi gửi email nhắc nhở Admin:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-// 5. Gửi mail thông báo admin đã dời lịch chụp cho khách hàng.
 /**
- * Hàm gửi email thông báo dời lịch cho khách hàng.
- * Xử lý: So sánh lịch cũ và lịch mới, đính kèm link PDF hợp đồng đã cập nhật.
- * @param {Object} booking - Thông tin đơn sau khi dời lịch (đã save)
- * @param {Object} customer - Thông tin khách hàng
- * @param {Object} data - { oldStartTime, oldEndTime, oldLocation, contractLink, pdfUrl }
+ * Gửi email thông báo dời lịch cho khách hàng.
  */
-exports.sendRescheduleEmail = async (booking, customer, data) => {
+exports.sendRescheduleEmail = async (booking, customer, data = {}) => {
   try {
-    if (!customer?.email) return;
+    if (!isDeliverableEmail(customer?.email)) {
+      return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
+    }
 
     const { oldStartTime, oldEndTime, oldLocation, contractLink, pdfUrl } = data;
 
-    const sessionLabel = (session) => {
-      if (session === "MORNING") return "Buổi sáng (08:00 – 12:00)";
-      if (session === "AFTERNOON") return "Buổi chiều (13:00 – 17:00)";
-      if (session === "EVENING") return "Buổi tối (17:30 – 21:30)";
-      if (session === "FULL_DAY") return "Cả ngày (08:00 – 17:00)";
-      if (session === "CUSTOM") return "Khung giờ tùy chỉnh";
-      return session || "";
-    };
-
     const content = `
-      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${customer.full_name}</strong>,</p>
+      <p style="font-size: 16px; margin-bottom: 20px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
       <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">
         Cao Hiển Studio xin thông báo lịch chụp ảnh của bạn đã được <strong>cập nhật mới</strong>.
         Hợp đồng PDF cũng đã được tạo lại theo thông tin mới nhất.
@@ -513,24 +973,23 @@ exports.sendRescheduleEmail = async (booking, customer, data) => {
 
       <h3 style="font-size: 16px; color: #cf1322; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Lịch cũ (đã thay đổi)</h3>
       ${renderTable([
-        { label: "Ngày chụp", value: moment(oldStartTime).utcOffset(7).format("DD/MM/YYYY") },
-        { label: "Thời gian", value: `${moment(oldStartTime).utcOffset(7).format("HH:mm")} – ${moment(oldEndTime).utcOffset(7).format("HH:mm")}` },
-        { label: "Địa điểm", value: oldLocation || "—" },
+        { label: "Ngày chụp", value: formatVnDate(oldStartTime, "DD/MM/YYYY") },
+        { label: "Thời gian", value: `${formatVnDate(oldStartTime, "HH:mm")} – ${formatVnDate(oldEndTime, "HH:mm")}` },
+        { label: "Địa điểm", value: escapeHtml(oldLocation || "—") },
       ])}
 
       <h3 style="font-size: 16px; color: #52c41a; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Lịch mới (đã xác nhận)</h3>
       ${renderTable([
         { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
-        { label: "Ngày chụp", value: moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY") },
-        { label: "Buổi chụp", value: sessionLabel(booking.shooting_session) },
-        { label: "Thời gian", value: `${moment(booking.start_time).utcOffset(7).format("HH:mm")} – ${moment(booking.end_time).utcOffset(7).format("HH:mm")}` },
-        { label: "Địa điểm", value: booking.location },
+        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
+        { label: "Buổi / Giờ chụp", value: escapeHtml(formatShootingSessionForContract(booking, booking.shooting_session)) },
+        { label: "Địa điểm", value: escapeHtml(booking.location || "Cao Hiển Studio") },
       ])}
 
       ${contractLink ? `
       <div style="background-color: #f9f9f9; padding: 20px; border-radius: 8px; margin: 25px 0; text-align: center; border: 1px solid #eee;">
         <h3 style="color: #BFA16A; margin: 0 0 15px 0; font-size: 17px;">Hợp đồng đã được cập nhật</h3>
-        <a href="${contractLink}" style="display: inline-block; padding: 12px 24px; background-color: #BFA16A; color: white; text-decoration: none; border-radius: 4px; font-weight: bold; font-size: 15px;">Xem hợp đồng mới</a>
+        <a href="${contractLink}" style="display: inline-block; padding: 12px 24px; background-color: #BFA16A; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 15px;">Xem hợp đồng mới</a>
         ${pdfUrl ? `<p style="margin-top: 15px; font-size: 14px;"><a href="${pdfUrl}" style="color: #555; text-decoration: underline;">Tải xuống file PDF hợp đồng</a></p>` : ""}
       </div>
       ` : ""}
@@ -542,17 +1001,21 @@ exports.sendRescheduleEmail = async (booking, customer, data) => {
       </div>
     `;
 
-    const mailOptions = {
-      to: customer.email,
+    await sendMail({
+      to: customer.email.trim().toLowerCase(),
       subject: `[Cao Hien Studio] Thông báo cập nhật lịch chụp (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Thông Báo Dời Lịch Chụp", content),
-    };
-
-    await sendMail(mailOptions);
+    });
+    return { sent: true, recipient: customer.email.trim().toLowerCase() };
   } catch (error) {
     console.error("Lỗi gửi email thông báo dời lịch:", error);
+    return { sent: false, skipped_reason: "SEND_FAILED", error: error.message };
   }
 };
 
-
-exports.sendMail = sendMail;
+exports._helpers = {
+  isDeliverableEmail,
+  escapeHtml,
+  buildBookingDetailRows,
+  buildInlineQrAttachment,
+};

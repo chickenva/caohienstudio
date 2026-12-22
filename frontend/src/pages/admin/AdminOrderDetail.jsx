@@ -53,7 +53,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import dayjs from "dayjs";
 import { getBandForDistance } from "../../utils/shootingLocations";
-import { getStatusConfig, getBookingSchedulePhase, formatBookingCode } from "../../utils/bookingStatus";
+import { getStatusConfig, getBookingSchedulePhase, formatBookingCode, formatCustomerSessionLabel } from "../../utils/bookingStatus";
 import TimetableWidget, { useTimetableWidgetState } from "../../components/admin/TimetableWidget";
 import "./AdminOrderDetail.css";
 
@@ -182,6 +182,7 @@ export default function AdminOrderDetail() {
   const [contractSuccessModalOpen, setContractSuccessModalOpen] = useState(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [timetableModalOpen, setTimetableModalOpen] = useTimetableWidgetState();
+  const lastSentSnapshotRef = useRef(null);
 
   // Cảnh báo người dùng khi đóng tab/reload trình duyệt nếu có thay đổi chưa lưu
   useEffect(() => {
@@ -292,6 +293,7 @@ export default function AdminOrderDetail() {
         const templateOptions = templatesRes.data?.options || [];
         setContractTypeOptions(templateOptions);
         setBooking(data);
+        lastSentSnapshotRef.current = data;
 
         const total = data.total_amount || 0;
         const depositPct = data.deposit_percent ?? 30;
@@ -432,6 +434,8 @@ export default function AdminOrderDetail() {
     [calculateServiceSubtotal, form]
   );
 
+  const isConfirmedOrder = booking?.status === "CONFIRMED";
+
   const handleMainServiceChange = (svcIds) => {
     setIsDirty(true);
     setSelectedMainService(svcIds);
@@ -444,9 +448,10 @@ export default function AdminOrderDetail() {
 
     const total = recalcTotalFromServices(svcIds, retainedAddonIds);
     const pct = form.getFieldValue("deposit_percent") || 30;
+    // Với đơn đã CONFIRMED, giữ nguyên tiền cọc khách đã thanh toán để PDF khớp Payment thực tế
     form.setFieldsValue({
       total_amount: total,
-      deposit_amount: Math.round((total * pct) / 100),
+      ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
     });
   };
 
@@ -457,14 +462,16 @@ export default function AdminOrderDetail() {
     const pct = form.getFieldValue("deposit_percent") || 30;
     form.setFieldsValue({
       total_amount: total,
-      deposit_amount: Math.round((total * pct) / 100),
+      ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
     });
   };
 
   const handleTotalAmountChange = (val) => {
     setIsDirty(true);
-    const pct = form.getFieldValue("deposit_percent") || 30;
-    form.setFieldsValue({ deposit_amount: Math.round(((val || 0) * pct) / 100) });
+    if (!isConfirmedOrder) {
+      const pct = form.getFieldValue("deposit_percent") || 30;
+      form.setFieldsValue({ deposit_amount: Math.round(((val || 0) * pct) / 100) });
+    }
   };
 
   const handleTravelSurchargeChange = (val) => {
@@ -475,7 +482,7 @@ export default function AdminOrderDetail() {
     form.setFieldsValue({
       travel_surcharge_amount: amount,
       total_amount: total,
-      deposit_amount: Math.round((total * pct) / 100),
+      ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
     });
   };
 
@@ -593,7 +600,7 @@ export default function AdminOrderDetail() {
         const pct = form.getFieldValue("deposit_percent") || 30;
         form.setFieldsValue({
           total_amount: total,
-          deposit_amount: Math.round((total * pct) / 100),
+          ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
         });
 
         setIsDirty(true);
@@ -672,8 +679,101 @@ export default function AdminOrderDetail() {
     }
   };
 
-  // 5. Tạo hợp đồng chính thức + link/QR
+  // Xây dựng danh sách các trường vừa thay đổi (dùng cho email cập nhật đơn CONFIRMED)
+  const buildOrderChangesSummary = useCallback(
+    (snapshot, values) => {
+      if (!snapshot) return [];
+      const changes = [];
+      const oldDate = snapshot.start_time ? dayjs(snapshot.start_time).format("DD/MM/YYYY") : "";
+      const newDate = values.shoot_date ? values.shoot_date.format("DD/MM/YYYY") : "";
+      if (oldDate !== newDate) {
+        changes.push({ label: "Ngày chụp", before: oldDate || "Chưa có", after: newDate || "Chưa có" });
+      }
+
+      const oldSession = formatCustomerSessionLabel(snapshot);
+      const sessionKey = values.shooting_session || "";
+      const startStr = values.custom_start_time ? values.custom_start_time.format("HH:mm") : null;
+      const endStr = values.custom_end_time ? values.custom_end_time.format("HH:mm") : null;
+      let newSession = sessionKey ? (SESSION_LABELS[sessionKey] || sessionKey) : "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ";
+      if (sessionKey && (values.use_custom_time_on_contract || sessionKey === "CUSTOM") && startStr && endStr) {
+        const shortName = SESSION_SHORT_NAMES[sessionKey];
+        newSession = shortName && sessionKey !== "CUSTOM"
+          ? `${shortName} (${startStr} – ${endStr})`
+          : `Khung giờ riêng (${startStr} – ${endStr})`;
+      }
+      if (oldSession.replace(/[-–]/g, "-") !== newSession.replace(/[-–]/g, "-")) {
+        changes.push({ label: "Buổi / Giờ chụp", before: oldSession, after: newSession });
+      }
+
+      const oldLocation = String(snapshot.location || "").trim();
+      const newLocation = values.shooting_type === "STUDIO"
+        ? "Cao Hiển Studio"
+        : String(values.location || "").trim();
+      if (oldLocation !== newLocation) {
+        changes.push({ label: "Địa điểm", before: oldLocation || "Chưa có", after: newLocation || "Chưa có" });
+      }
+
+      const oldMainNames = (snapshot.original_service_ids?.length
+        ? snapshot.original_service_ids
+        : snapshot.service_id ? [snapshot.service_id] : []
+      ).map((s) => (typeof s === "object" ? s?.name : "")).filter(Boolean);
+      const oldAddonNames = getBookingAddons(snapshot).map((s) => (typeof s === "object" ? s?.name : "")).filter(Boolean);
+      const oldServicesText = [...oldMainNames, ...oldAddonNames.map((n) => `+ ${n}`)].join(", ");
+
+      const newMainNames = (values.service_ids || [])
+        .map((svcId) => servicesList.find((s) => String(s._id) === String(svcId))?.name)
+        .filter(Boolean);
+      const newAddonNames = (values.extra_service_ids || [])
+        .map((svcId) => servicesList.find((s) => String(s._id) === String(svcId))?.name)
+        .filter(Boolean);
+      const newServicesText = [...newMainNames, ...newAddonNames.map((n) => `+ ${n}`)].join(", ");
+      if (oldServicesText && newServicesText && oldServicesText !== newServicesText) {
+        changes.push({ label: "Gói dịch vụ", before: oldServicesText, after: newServicesText });
+      }
+
+      const oldSurcharge = Number(snapshot.travel_surcharge_amount || 0);
+      const newSurcharge = values.shooting_type === "STUDIO" ? 0 : Number(values.travel_surcharge_amount || 0);
+      if (oldSurcharge !== newSurcharge) {
+        changes.push({
+          label: "Phụ thu di chuyển",
+          before: `${oldSurcharge.toLocaleString("vi-VN")}đ`,
+          after: `${newSurcharge.toLocaleString("vi-VN")}đ`,
+        });
+      }
+
+      const oldTotal = Number(snapshot.total_amount || 0);
+      const newTotal = Number(values.total_amount || 0);
+      if (oldTotal !== newTotal) {
+        changes.push({
+          label: "Tổng giá trị",
+          before: `${oldTotal.toLocaleString("vi-VN")}đ`,
+          after: `${newTotal.toLocaleString("vi-VN")}đ`,
+        });
+      }
+
+      const oldContractNote = String(snapshot.contract_note || "").trim();
+      const newContractNote = String(values.contract_note || "").trim();
+      if (oldContractNote !== newContractNote) {
+        changes.push({
+          label: "Điều khoản hợp đồng",
+          before: oldContractNote || "Không có",
+          after: newContractNote || "Không có",
+        });
+      }
+
+      return changes;
+    },
+    [servicesList]
+  );
+
+  // 5. Tạo hợp đồng chính thức + link/QR (hoặc gửi mail cập nhật hợp đồng mới cho đơn CONFIRMED)
   const handleCreateContract = async () => {
+    const formValuesBeforeSave = form.getFieldsValue(true);
+    const changesSummary =
+      booking?.status === "CONFIRMED"
+        ? buildOrderChangesSummary(lastSentSnapshotRef.current || booking, formValuesBeforeSave)
+        : [];
+
     const saved = await saveBookingInfo(true);
     if (!saved) return;
 
@@ -691,6 +791,7 @@ export default function AdminOrderDetail() {
         {
           contract_file_url: genRes.data.contract_file_url || genRes.data.pdf_url,
           contract_original_name: genRes.data.contract_original_name,
+          ...(changesSummary.length > 0 ? { changes: changesSummary } : {}),
         },
         { headers: { Authorization: `Bearer ${getToken()}` } }
       );
@@ -700,17 +801,21 @@ export default function AdminOrderDetail() {
         ? `${API_URL}/bookings/contract/${id}/pdf?token=${encodeURIComponent(contractToken)}&v=${Date.now()}`
         : sendRes.data.pdf_url;
 
+      const updatedBookingState = {
+        ...booking,
+        ...(sendRes.data.booking || {}),
+        status: sendRes.data.booking?.status || (booking?.status === "CONFIRMED" ? "CONFIRMED" : "WAITING_PAYMENT"),
+        contract_file_url: sendRes.data.booking?.contract_file_url || genRes.data.contract_file_url,
+        contract_token: contractToken || booking?.contract_token,
+      };
+
       setContractResult({
         ...sendRes.data,
         pdf_url: resolvedPdfApiUrl,
+        isConfirmedUpdate: updatedBookingState.status === "CONFIRMED",
       });
-      setBooking((prev) => ({
-        ...prev,
-        ...(sendRes.data.booking || {}),
-        status: sendRes.data.booking?.status || (prev?.status === "CONFIRMED" ? "CONFIRMED" : "WAITING_PAYMENT"),
-        contract_file_url: sendRes.data.booking?.contract_file_url || genRes.data.contract_file_url,
-        contract_token: contractToken || prev?.contract_token,
-      }));
+      setBooking(updatedBookingState);
+      lastSentSnapshotRef.current = updatedBookingState;
 
       // Đồng bộ ngay khung Xem trước PDF ở dưới trang với đúng file hợp đồng vừa tạo
       if (contractToken) {
@@ -729,7 +834,18 @@ export default function AdminOrderDetail() {
       }
 
       setContractSuccessModalOpen(true);
-      message.success("Đơn đã được lưu, hợp đồng và mã QR đã được tạo.");
+      const emailInfo = sendRes.data?.email_notification;
+      if (updatedBookingState.status === "CONFIRMED") {
+        if (emailInfo?.sent) {
+          message.success(`Đã cập nhật đơn, hợp đồng mới và gửi email thông báo tới ${emailInfo.recipient}!`);
+        } else {
+          message.success("Đã cập nhật đơn và phát hành lại hợp đồng PDF mới.");
+        }
+      } else if (emailInfo?.sent) {
+        message.success(`Đã tạo hợp đồng, mã QR và gửi email tới ${emailInfo.recipient}!`);
+      } else {
+        message.success("Đơn đã được lưu, hợp đồng và mã QR đã được tạo.");
+      }
     } catch (err) {
       console.error("Lỗi tạo hợp đồng:", err);
       message.error(err.response?.data?.message || "Không thể tạo hợp đồng.");
@@ -1177,7 +1293,17 @@ export default function AdminOrderDetail() {
                 </Col>
 
                 <Col xs={24} md={8}>
-                  <Form.Item label={`Tiền cọc quy định (${editDepositPercent}%)`} name="deposit_amount">
+                  <Form.Item
+                    label={`Tiền cọc quy định (${editDepositPercent}%)`}
+                    name="deposit_amount"
+                    extra={
+                      isConfirmedOrder ? (
+                        <span style={{ fontSize: 11, color: "#389e0d" }}>
+                          ✓ Đơn đã nhận cọc — tự động giữ nguyên khoản cọc đã thanh toán khi sửa dịch vụ/phụ thu.
+                        </span>
+                      ) : null
+                    }
+                  >
                     <InputNumber
                       style={{ width: "100%" }}
                       min={0}
@@ -1273,7 +1399,11 @@ export default function AdminOrderDetail() {
                   loading={creatingContract}
                   className="preview-btn"
                 >
-                  Tạo đơn & Gửi hợp đồng
+                  {currentStatus === "CONFIRMED"
+                    ? "Lưu & Gửi mail cập nhật hợp đồng"
+                    : ["WAITING_PAYMENT", "CONTRACT_SENT"].includes(currentStatus)
+                      ? "Cập nhật & Gửi lại hợp đồng"
+                      : "Tạo đơn & Gửi hợp đồng"}
                 </Button>
               </div>
             </Form>
@@ -1371,12 +1501,35 @@ export default function AdminOrderDetail() {
           <div style={{ textAlign: "center", padding: "16px 8px 8px" }}>
             <CheckCircleOutlined style={{ fontSize: 52, color: "#52c41a", marginBottom: 12 }} />
             <Title level={4} style={{ marginBottom: 6 }}>
-              Tạo đơn & Gửi hợp đồng thành công!
+              {contractResult?.isConfirmedUpdate
+                ? "Cập nhật đơn & Hợp đồng mới thành công!"
+                : "Tạo đơn & Gửi hợp đồng thành công!"}
             </Title>
-            <Text type="secondary" style={{ display: "block", marginBottom: 20 }}>
+            <Text type="secondary" style={{ display: "block", marginBottom: 14 }}>
               Đơn đã được lưu, hợp đồng và mã QR đã được tạo. Trạng thái hiện tại:{" "}
               <strong>{getStatusConfig(booking?.status || "WAITING_PAYMENT").text}</strong>.
             </Text>
+
+            {contractResult?.email_notification?.sent ? (
+              <Alert
+                type="success"
+                showIcon
+                style={{ textAlign: "left", marginBottom: 16 }}
+                message={
+                  contractResult?.isConfirmedUpdate
+                    ? `Đã gửi email thông báo cập nhật đơn & hợp đồng mới tới ${contractResult.email_notification.recipient}`
+                    : `Đã gửi email link & mã QR hợp đồng tới ${contractResult.email_notification.recipient}`
+                }
+              />
+            ) : (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ textAlign: "left", marginBottom: 16 }}
+                message="Chưa gửi được email tự động (khách chưa có email hợp lệ)"
+                description="Vui lòng sao chép Link hợp đồng hoặc gửi ảnh QR bên dưới trực tiếp cho khách qua Zalo."
+              />
+            )}
 
             {contractResult?.qr_code && (
               <div className="contract-result-qr-box">

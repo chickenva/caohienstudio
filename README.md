@@ -406,7 +406,7 @@ stateDiagram-v2
 ## 8. Danh Mục Tuyến Đường & Màn Hình Giao Diện (Frontend)
 
 ### 8.1 Phân hệ Khách hàng (`CustomerLayout`)
-* **Công khai:** `/` (`Home`), `/about` (`About`), `/services` (`Services`), `/services/:id` (`ServiceDetail`), `/galleries` (`Galleries`), `/galleries/:id` (`GalleryDetail`), `/album/:id` (chuyển hướng chia sẻ), `/booking` (`Booking`), `/booking/confirm` (`BookingConfirm`), `/contact` (`Contact`), `/faq` (`FAQ`), `/refund-policy` (`RefundPolicy`), `/contract-review/:bookingId` (`ContractReview`).
+* **Công khai:** `/` (`Home`), `/about` (`About`), `/services` (`Services`), `/services/:id` (`ServiceDetail`), `/galleries` (`Galleries`), `/galleries/:id` (`GalleryDetail`), `/album/:id` (chuyển hướng chia sẻ), `/booking` (`Booking`), `/booking/confirm` (`BookingConfirm`), `/track-booking` (`GuestOrderLookup`), `/contact` (`Contact`), `/faq` (`FAQ`), `/refund-policy` (`RefundPolicy`), `/contract-review/:bookingId` (`ContractReview`).
 * **Xác thực:** `/login`, `/register`, `/forgot-password`.
 * **Khách hàng đã đăng nhập:** `/customer/profile` (`Profile`), `/customer/my-bookings` (`MyBookings`), `/customer/my-bookings/:id` (`BookingDetail`).
 * **Hệ thống:** `/maintenance` (`MaintenancePage`), `*` (`NotFound`).

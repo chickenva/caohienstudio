@@ -146,6 +146,7 @@ test("TC1: Khách đã đăng nhập gửi yêu cầu đặt lịch STUDIO lưu 
       original_service_ids: [{ _id: mainSvcId, name: "Gói Cưới Studio", base_price: 4000000 }],
       extra_service_ids: [{ _id: addonSvcId, name: "Gói In Album 30x30", base_price: 1200000 }],
     })],
+    [mailService, "sendBookingSuccessEmail", async () => ({ sent: true })],
     [mailService, "sendBookingSuccessToAdminEmail", async (booking, customer) => {
       adminEmailArgs = { booking, customer };
     }],
@@ -208,7 +209,8 @@ test("TC2: Khách vãng lai đặt lịch với OTP đúng tự liên kết về
       return { deletedCount: 1 };
     }],
     [Booking, "findById", () => makeQuery(savedDoc)],
-    [mailService, "sendBookingSuccessToAdminEmail", async () => {}],
+    [mailService, "sendBookingSuccessEmail", async () => ({ sent: true })],
+    [mailService, "sendBookingSuccessToAdminEmail", async () => ({ sent: true })],
   ]);
 
   try {
@@ -587,6 +589,9 @@ test("TC8: Tạo PDF hợp đồng -> Gửi hợp đồng + QR -> Xem lại getC
 
   const restore = stubMethods([
     [Booking, "findById", () => makeQuery(mockBooking)],
+    [Payment, "find", () => makeQuery([])],
+    [mailService, "sendContractEmail", async () => ({ sent: true, recipient: "new@example.com" })],
+    [mailService, "sendBookingUpdatedContractEmail", async () => ({ sent: true, recipient: "new@example.com" })],
   ]);
 
   try {
