@@ -3,6 +3,7 @@
  * Quản lý gói dịch vụ chụp/quay/in ấn của studio.
  * Hỗ trợ CRUD, ẩn/hiện (soft delete), và sắp xếp thứ tự hàng loạt.
  */
+const mongoose = require("mongoose");
 const Service = require("../models/Service");
 
 // ==========================================
@@ -82,6 +83,9 @@ exports.getAllServices = async (req, res) => {
  */
 exports.getServiceById = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy gói dịch vụ này" });
+    }
     const service = await Service.findOne({ _id: req.params.id, is_active: true });
 
     if (!service) {
@@ -117,6 +121,9 @@ exports.getAllServicesForAdmin = async (req, res) => {
  */
 exports.getServiceByIdForAdmin = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy gói dịch vụ này" });
+    }
     const service = await Service.findById(req.params.id);
 
     if (!service) {

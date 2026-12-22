@@ -349,22 +349,35 @@ const CustomerLayout = () => {
           {user ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
               <div style={{ fontSize: "14px", fontWeight: 600, color: "#2F2F2F" }}>
-                Xin chào, {user.full_name || "Khách hàng"}
+                Xin chào, {user.full_name || (user.role === "ADMIN" ? "Quản trị viên" : "Khách hàng")}
               </div>
-              <Button
-                block
-                icon={<InfoCircleOutlined />}
-                onClick={() => { setMobileMenuOpen(false); handleMenuClick("/customer/profile"); }}
-              >
-                Thông tin tài khoản
-              </Button>
-              <Button
-                block
-                icon={<CalendarOutlined />}
-                onClick={() => { setMobileMenuOpen(false); handleMenuClick("/customer/my-bookings"); }}
-              >
-                Quản lý đơn đặt lịch
-              </Button>
+              {user.role === "ADMIN" ? (
+                <Button
+                  block
+                  type="primary"
+                  style={{ background: PRIMARY_COLOR, borderColor: PRIMARY_COLOR }}
+                  onClick={() => { setMobileMenuOpen(false); handleMenuClick("/admin/dashboard"); }}
+                >
+                  Quản lý Website
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    block
+                    icon={<InfoCircleOutlined />}
+                    onClick={() => { setMobileMenuOpen(false); handleMenuClick("/customer/profile"); }}
+                  >
+                    Thông tin tài khoản
+                  </Button>
+                  <Button
+                    block
+                    icon={<CalendarOutlined />}
+                    onClick={() => { setMobileMenuOpen(false); handleMenuClick("/customer/my-bookings"); }}
+                  >
+                    Quản lý đơn đặt lịch
+                  </Button>
+                </>
+              )}
               <Button
                 block
                 danger
@@ -619,13 +632,6 @@ const CustomerLayout = () => {
                   gap: "12px",
                 }}
               >
-                <li
-                  onClick={() => handleMenuClick("/contract")}
-                  style={{ cursor: "pointer" }}
-                  className="footer-link"
-                >
-                  Hợp đồng dịch vụ
-                </li>
                 <li
                   onClick={() => handleMenuClick("/refund-policy")}
                   style={{ cursor: "pointer" }}

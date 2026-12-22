@@ -129,8 +129,9 @@ exports.submitContact = async (req, res) => {
     });
 
     // Xóa OTP sau khi submit thành công
-    if (email) {
-      await OTP.deleteMany({ email });
+    const normalizedEmail = String(email || "").trim().toLowerCase();
+    if (normalizedEmail) {
+      await OTP.deleteMany({ email: normalizedEmail });
     }
 
     // Tạo các dòng thông tin dịch vụ/lịch cho email HTML

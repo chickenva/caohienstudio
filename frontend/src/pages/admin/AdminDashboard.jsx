@@ -32,7 +32,7 @@ import {
 import axios from "axios";
 import dayjs from "dayjs";
 import { useNavigate } from "react-router-dom";
-import { getStatusConfig } from "../../utils/bookingStatus";
+import { getStatusConfig, formatBookingCodeWithHash } from "../../utils/bookingStatus";
 
 const { Title, Text } = Typography;
 
@@ -92,8 +92,12 @@ const AdminDashboard = () => {
       title: "MÃ ĐƠN",
       dataIndex: "_id",
       key: "_id",
-      width: 110,
-      render: (id) => <Text code style={{ fontWeight: 700 }}>#{id?.slice(-6).toUpperCase()}</Text>,
+      width: 125,
+      render: (id, record) => (
+        <Text code style={{ fontWeight: 700 }}>
+          {formatBookingCodeWithHash(record || id)}
+        </Text>
+      ),
     },
     {
       title: "KHÁCH HÀNG",

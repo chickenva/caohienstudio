@@ -59,12 +59,15 @@ const AdminAccountsList = () => {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addLoading, setAddLoading] = useState(false);
 
-  // Kiểm tra có phải Super Admin không (dựa vào thông tin lưu khi đăng nhập)
+  // Kiểm tra có phải Super Admin không (Base64URL-safe decode JWT payload)
   const isSuperAdmin = (() => {
     try {
       const token = localStorage.getItem("token");
-      if (!token) return false;
-      const payload = JSON.parse(atob(token.split(".")[1]));
+      const segment = token?.split(".")?.[1];
+      if (!segment) return false;
+      const base64 = segment.replace(/-/g, "+").replace(/_/g, "/");
+      const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+      const payload = JSON.parse(atob(padded));
       return payload?.isSuperAdmin === true;
     } catch {
       return false;

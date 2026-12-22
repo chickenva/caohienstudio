@@ -90,8 +90,6 @@ const Booking = () => {
 
 
   const [mainServices, setMainServices] = useState([]);
-  const [addonServices, setAddonServices] = useState([]);
-  const [loading, setLoading] = useState(false);
 
   const serviceId = Form.useWatch("serviceId", form);
 
@@ -313,13 +311,15 @@ const Booking = () => {
       { key: "AFTERNOON", label: "Chiều", start: 13 * 60, end: 17 * 60, range: "13:00 – 17:00" },
       { key: "EVENING", label: "Tối", start: 17 * 60 + 30, end: 21 * 60 + 30, range: "17:30 – 21:30" },
     ];
+    const getSlotStart = (sl) => sl?.start_time_label || sl?.startTime || "";
+    const getSlotEnd = (sl) => sl?.end_time_label || sl?.endTime || "";
     return sessions.map((session) => {
       const blockers = slots.filter(
-        (sl) => toMins(sl.startTime) < session.end && toMins(sl.endTime) > session.start
+        (sl) => toMins(getSlotStart(sl)) < session.end && toMins(getSlotEnd(sl)) > session.start
       );
       if (blockers.length === 0) return { ...session, state: "free" };
-      const maxEnd = Math.max(...blockers.map((sl) => toMins(sl.endTime)));
-      const minStart = Math.min(...blockers.map((sl) => toMins(sl.startTime)));
+      const maxEnd = Math.max(...blockers.map((sl) => toMins(getSlotEnd(sl))));
+      const minStart = Math.min(...blockers.map((sl) => toMins(getSlotStart(sl))));
       if (minStart <= session.start + 30 && maxEnd <= session.end - 90) {
         return { ...session, state: "partial", freeAfter: toLabel(maxEnd) };
       }
@@ -551,8 +551,7 @@ const Booking = () => {
         const res = await axios.get(`${API_URL}/services`);
         const allServices = Array.isArray(res.data) ? res.data : res.data.services || [];
         setMainServices(allServices);
-        setAddonServices(allServices);
-      } catch (err) {
+      } catch {
         message.error("Không thể tải danh sách dịch vụ");
       }
     };
@@ -626,20 +625,7 @@ const Booking = () => {
     if (Object.keys(initialValues).length > 0) {
       form.setFieldsValue(initialValues);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mainServices, location.state, form]);
-
-  // Trả thông tin tiền cọc hiển thị ở bước xem lại chi phí.
-  const getDepositInfo = () => {
-    return {
-      percent: "30%",
-      label: "Cọc mặc định",
-      color: "#BFA16A", // Thay vì xanh lá/đỏ, dùng màu Gold của studio
-      value: 30,
-    };
-  };
-
-  const depositInfo = getDepositInfo();
 
   // Navigation to confirm page instead of creating VNPAY
   // Đẩy dữ liệu sang trang xác nhận, chưa tạo đơn ở bước này.
@@ -668,6 +654,13 @@ const Booking = () => {
         return;
       }
 
+      const existingPendingData = readSessionJson("pendingBookingData");
+      const existingPendingDraft = readSessionJson("pendingBookingDraft");
+      const preservedNote =
+        values.note !== undefined
+          ? values.note
+          : (existingPendingData?.note ?? existingPendingDraft?.formValues?.note ?? "");
+
       const submitData = {
         service_id: selectedMainIds[0],
         original_service_ids: selectedMainIds,
@@ -679,10 +672,10 @@ const Booking = () => {
         destination_id: shootingType === "OUTDOOR" ? selectedWeatherCity?.id : "",
         destination_coordinates: shootingType === "OUTDOOR" ? selectedLocationCoordinates : null,
         travel_estimate: shootingType === "OUTDOOR" ? travelEstimate : null,
-        note: values.note,
+        note: preservedNote,
       };
 
-      const formValues = { ...values };
+      const formValues = { ...values, note: preservedNote };
       if (selectedDate) formValues.appointmentDate = selectedDate.format("YYYY-MM-DD");
       sessionStorage.setItem("pendingBookingDraft", JSON.stringify({
         formValues,
@@ -1227,7 +1220,7 @@ const Booking = () => {
                                         daySchedule.isNearlyFull ? " cal-cell-schedule-busy" : ""
                                       }`}
                                       title={`Studio đã có ${daySchedule.totalSlots} ca chụp trong ngày (${daySchedule.slots
-                                        .map((sl) => `${sl.startTime}–${sl.endTime}`)
+                                        .map((sl) => `${sl.start_time_label || sl.startTime}–${sl.end_time_label || sl.endTime}`)
                                         .join(", ")}). Bạn vẫn có thể chọn ngày này để đặt vào khung giờ trống hoặc để Studio tư vấn!`}
                                     >
                                       Đã có {daySchedule.totalSlots} ca
@@ -1401,22 +1394,27 @@ const Booking = () => {
                                       {/* Thanh timeline trong ngày */}
                                       <div style={{ marginBottom: hasSlots ? 12 : 8 }}>
                                         <div style={{ position: "relative", height: 12, background: "#f3efe7", borderRadius: 6, overflow: "hidden" }}>
-                                          {(activeDaySchedule?.slots || []).map((slot, sIdx) => (
-                                            <div
-                                              key={sIdx}
-                                              title={`${slot.startTime} – ${slot.endTime}`}
-                                              style={{
-                                                position: "absolute",
-                                                top: 1,
-                                                bottom: 1,
-                                                left: `${tlPct(toMin(slot.startTime))}%`,
-                                                width: `${Math.max(tlPct(toMin(slot.endTime)) - tlPct(toMin(slot.startTime)), 2)}%`,
-                                                borderRadius: 4,
-                                                background: slot.shootingType === "OUTDOOR" ? "#fa8c16" : "#BFA16A",
-                                                opacity: 0.9,
-                                              }}
-                                            />
-                                          ))}
+                                          {(activeDaySchedule?.slots || []).map((slot, sIdx) => {
+                                            const sStart = slot.start_time_label || slot.startTime || "";
+                                            const sEnd = slot.end_time_label || slot.endTime || "";
+                                            const sType = slot.shooting_type || slot.shootingType || "STUDIO";
+                                            return (
+                                              <div
+                                                key={sIdx}
+                                                title={`${sStart} – ${sEnd}`}
+                                                style={{
+                                                  position: "absolute",
+                                                  top: 1,
+                                                  bottom: 1,
+                                                  left: `${tlPct(toMin(sStart))}%`,
+                                                  width: `${Math.max(tlPct(toMin(sEnd)) - tlPct(toMin(sStart)), 2)}%`,
+                                                  borderRadius: 4,
+                                                  background: sType === "OUTDOOR" ? "#fa8c16" : "#BFA16A",
+                                                  opacity: 0.9,
+                                                }}
+                                              />
+                                            );
+                                          })}
                                         </div>
                                         <div style={{ position: "relative", height: 14, fontSize: 10, color: "#aaa", marginTop: 2 }}>
                                           {[8, 12, 17, 21].map((h) => (
@@ -1427,26 +1425,31 @@ const Booking = () => {
 
                                       {hasSlots && (
                                         <div style={{ display: "flex", flexDirection: "column", gap: 5, marginBottom: 12 }}>
-                                          {activeDaySchedule.slots.map((slot, sIdx) => (
-                                            <div
-                                              key={sIdx}
-                                              style={{
-                                                display: "flex",
-                                                justifyContent: "space-between",
-                                                alignItems: "center",
-                                                background: "#fff",
-                                                border: "1px solid #f0e6d2",
-                                                borderRadius: 6,
-                                                padding: "5px 10px",
-                                                fontSize: 12,
-                                              }}
-                                            >
-                                              <strong style={{ color: "#2F2F2F" }}>🕒 {slot.startTime} – {slot.endTime}</strong>
-                                              <span style={{ color: "#8c6d2c", fontWeight: 500 }}>
-                                                {slot.shootingType === "OUTDOOR" ? "🌿 Ngoại cảnh" : "🏠 Tại Studio"}
-                                              </span>
-                                            </div>
-                                          ))}
+                                          {activeDaySchedule.slots.map((slot, sIdx) => {
+                                            const sStart = slot.start_time_label || slot.startTime || "";
+                                            const sEnd = slot.end_time_label || slot.endTime || "";
+                                            const sType = slot.shooting_type || slot.shootingType || "STUDIO";
+                                            return (
+                                              <div
+                                                key={sIdx}
+                                                style={{
+                                                  display: "flex",
+                                                  justifyContent: "space-between",
+                                                  alignItems: "center",
+                                                  background: "#fff",
+                                                  border: "1px solid #f0e6d2",
+                                                  borderRadius: 6,
+                                                  padding: "5px 10px",
+                                                  fontSize: 12,
+                                                }}
+                                              >
+                                                <strong style={{ color: "#2F2F2F" }}>🕒 {sStart} – {sEnd}</strong>
+                                                <span style={{ color: "#8c6d2c", fontWeight: 500 }}>
+                                                  {sType === "OUTDOOR" ? "🌿 Ngoại cảnh" : "🏠 Tại Studio"}
+                                                </span>
+                                              </div>
+                                            );
+                                          })}
                                         </div>
                                       )}
 

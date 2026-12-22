@@ -53,7 +53,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import dayjs from "dayjs";
 import { getBandForDistance } from "../../utils/shootingLocations";
-import { getStatusConfig, getBookingSchedulePhase } from "../../utils/bookingStatus";
+import { getStatusConfig, getBookingSchedulePhase, formatBookingCode } from "../../utils/bookingStatus";
 import TimetableWidget, { useTimetableWidgetState } from "../../components/admin/TimetableWidget";
 import "./AdminOrderDetail.css";
 
@@ -152,7 +152,14 @@ export default function AdminOrderDetail() {
 
   // Form watchers & state
   const editShootingType = Form.useWatch("shooting_type", form);
-  const editDepositPercent = Form.useWatch("deposit_percent", form) || 30;
+  const editNoteValue = Form.useWatch("note", form);
+  const editTotalAmountVal = Form.useWatch("total_amount", form);
+  const editDepositAmountVal = Form.useWatch("deposit_amount", form);
+  const watchedDepositPercent = Form.useWatch("deposit_percent", form);
+  const editDepositPercent =
+    Number(editTotalAmountVal) > 0 && editDepositAmountVal !== undefined && editDepositAmountVal !== null
+      ? Math.min(100, Math.max(0, Math.round((Number(editDepositAmountVal) / Number(editTotalAmountVal)) * 100)))
+      : (watchedDepositPercent || 30);
   const [selectedMainService, setSelectedMainService] = useState([]);
   const [selectedAddonIds, setSelectedAddonIds] = useState([]);
   const [isDirty, setIsDirty] = useState(false);
@@ -163,6 +170,7 @@ export default function AdminOrderDetail() {
   const [editLocationCalculating, setEditLocationCalculating] = useState(false);
   const [editTravelDistanceKm, setEditTravelDistanceKm] = useState(null);
   const [editTravelPricingSource, setEditTravelPricingSource] = useState("");
+  const [editTravelCoordinates, setEditTravelCoordinates] = useState(null);
   const editSearchTimeout = useRef(null);
 
   // PDF Preview & Contract Creation state
@@ -189,12 +197,12 @@ export default function AdminOrderDetail() {
 
   const buildCurrentOverrides = useCallback(() => {
     const values = form.getFieldsValue();
-    const sessionKey = values.shooting_session || "MORNING";
+    const sessionKey = values.shooting_session || "";
     const startStr = values.custom_start_time ? values.custom_start_time.format("HH:mm") : null;
     const endStr = values.custom_end_time ? values.custom_end_time.format("HH:mm") : null;
 
-    let sessionDisplay = SESSION_LABELS[sessionKey] || sessionKey;
-    if ((values.use_custom_time_on_contract || sessionKey === "CUSTOM") && startStr && endStr) {
+    let sessionDisplay = sessionKey ? (SESSION_LABELS[sessionKey] || sessionKey) : "";
+    if (sessionKey && (values.use_custom_time_on_contract || sessionKey === "CUSTOM") && startStr && endStr) {
       const shortName = SESSION_SHORT_NAMES[sessionKey];
       sessionDisplay =
         shortName && sessionKey !== "CUSTOM"
@@ -205,9 +213,9 @@ export default function AdminOrderDetail() {
     return {
       customer_name: values.customer_full_name?.trim(),
       customer_phone: values.customer_phone?.trim(),
-      customer_email: values.customer_email?.trim(),
+      customer_email: values.customer_email?.trim() || "",
       shoot_date: values.shoot_date ? values.shoot_date.format("DD/MM/YYYY") : "",
-      shooting_session: sessionDisplay,
+      ...(sessionDisplay ? { shooting_session: sessionDisplay } : {}),
       location: values.location?.trim(),
       contract_note: values.contract_note ?? "",
     };
@@ -286,8 +294,11 @@ export default function AdminOrderDetail() {
         setBooking(data);
 
         const total = data.total_amount || 0;
-        const depositPct = data.deposit_percent || 30;
-        const depositAmt = data.deposit_amount || Math.round((total * depositPct) / 100);
+        const depositPct = data.deposit_percent ?? 30;
+        const depositAmt =
+          data.deposit_amount !== undefined && data.deposit_amount !== null
+            ? data.deposit_amount
+            : Math.round((total * depositPct) / 100);
 
         const mainSvcIds = data.original_service_ids?.length
           ? data.original_service_ids.map(getServiceId).filter(Boolean)
@@ -307,15 +318,24 @@ export default function AdminOrderDetail() {
         setSelectedAddonIds(addonIds);
         setEditTravelDistanceKm(data.travel_distance_km ?? null);
         setEditTravelPricingSource(data.travel_pricing_source || "");
+        setEditTravelCoordinates(
+          data.travel_destination_coordinates?.lat != null && data.travel_destination_coordinates?.lon != null
+            ? data.travel_destination_coordinates
+            : null
+        );
 
         const customerName = data.customer_full_name || data.customer_id?.full_name || "";
         const customerPhone = data.customer_phone || data.customer_id?.phone || "";
-        const customerEmail = data.customer_email || data.customer_id?.email || "";
+        const rawCustomerEmail = data.customer_email || data.customer_id?.email || "";
+        const customerEmail = rawCustomerEmail.toLowerCase().endsWith("@caohienstudio.local")
+          ? ""
+          : rawCustomerEmail;
         const resolvedContractType =
           data.contract_type || (templateOptions.length === 1 ? templateOptions[0].contract_type : undefined);
 
         const startMoment = data.start_time ? dayjs(data.start_time) : null;
         const endMomentRaw = data.end_time ? dayjs(data.end_time) : null;
+        const hasSession = Boolean(data.shooting_session);
         const defaultHours = SESSION_DEFAULT_HOURS[data.shooting_session || "MORNING"] || SESSION_DEFAULT_HOURS.MORNING;
         const startHHmm = startMoment ? startMoment.format("HH:mm") : defaultHours.start;
         const endHHmm =
@@ -331,9 +351,9 @@ export default function AdminOrderDetail() {
           extra_service_ids: addonIds,
           shoot_date: startMoment,
           shooting_type: data.shooting_type || "STUDIO",
-          shooting_session: data.shooting_session || "MORNING",
-          custom_start_time: dayjs(startHHmm, "HH:mm"),
-          custom_end_time: dayjs(endHHmm, "HH:mm"),
+          shooting_session: data.shooting_session || undefined,
+          custom_start_time: hasSession ? dayjs(startHHmm, "HH:mm") : undefined,
+          custom_end_time: hasSession ? dayjs(endHHmm, "HH:mm") : undefined,
           schedule_note: data.schedule_note || "",
           use_custom_time_on_contract: Boolean(data.use_custom_time_on_contract),
           location: data.location || (data.shooting_type === "STUDIO" ? "Cao Hiển Studio" : ""),
@@ -468,6 +488,7 @@ export default function AdminOrderDetail() {
       });
       setEditTravelDistanceKm(0);
       setEditTravelPricingSource("NOT_APPLICABLE");
+      setEditTravelCoordinates(null);
       handleTravelSurchargeChange(0);
     } else {
       if (form.getFieldValue("location") === "Cao Hiển Studio") {
@@ -475,6 +496,7 @@ export default function AdminOrderDetail() {
       }
       setEditTravelDistanceKm(null);
       setEditTravelPricingSource("");
+      setEditTravelCoordinates(null);
     }
   };
 
@@ -554,6 +576,7 @@ export default function AdminOrderDetail() {
         return;
       }
 
+      setEditTravelCoordinates(targetCoords);
       const res = await axios.post(`${API_URL}/bookings/travel-estimate`, {
         destination_coordinates: targetCoords,
       });
@@ -597,7 +620,7 @@ export default function AdminOrderDetail() {
         ...values,
         customer_full_name: values.customer_full_name?.trim(),
         customer_phone: values.customer_phone?.trim(),
-        customer_email: values.customer_email?.trim(),
+        customer_email: values.customer_email?.trim() || "",
         travel_surcharge_amount: surchargeAmount,
         travel_surcharge_status: surchargeStatus,
         shoot_date: values.shoot_date ? values.shoot_date.format("YYYY-MM-DD") : undefined,
@@ -607,7 +630,8 @@ export default function AdminOrderDetail() {
         use_custom_time_on_contract: Boolean(values.use_custom_time_on_contract),
         travel_distance_km: editTravelDistanceKm,
         travel_pricing_source: editTravelPricingSource,
-        skip_contract_sync: true,
+        ...(editTravelCoordinates ? { travel_destination_coordinates: editTravelCoordinates } : {}),
+        skip_contract_sync: Boolean(silent),
       };
 
       const res = await axios.put(`${API_URL}/bookings/${id}/info`, payload, {
@@ -719,7 +743,7 @@ export default function AdminOrderDetail() {
     label: `${s.name}${s.is_active === false ? " (Đã ẩn)" : ""} — ${Number(s.base_price || 0).toLocaleString("vi-VN")}đ`,
   }));
 
-  const orderCode = String(id).slice(-6).toUpperCase();
+  const orderCode = formatBookingCode(booking || id);
   const currentStatus = booking?.status || "REQUESTED";
 
   // Xử lý khi admin bấm nút quay lại hoặc rời trang
@@ -819,10 +843,16 @@ export default function AdminOrderDetail() {
                 </Col>
                 <Col xs={24} md={8}>
                   <Form.Item
-                    label="Email"
+                    label={
+                      <span>
+                        Email{" "}
+                        <Text type="secondary" style={{ fontSize: 12, fontWeight: 400 }}>
+                          (tùy chọn)
+                        </Text>
+                      </span>
+                    }
                     name="customer_email"
                     rules={[
-                      { required: true, message: "Vui lòng nhập email" },
                       { type: "email", message: "Email không đúng định dạng" },
                     ]}
                   >
@@ -926,6 +956,7 @@ export default function AdminOrderDetail() {
                   >
                     <Select
                       size="large"
+                      placeholder="Chọn buổi chụp sau khi tư vấn..."
                       onChange={(newSession) => {
                         const def = SESSION_DEFAULT_HOURS[newSession] || SESSION_DEFAULT_HOURS.MORNING;
                         form.setFieldsValue({
@@ -1185,7 +1216,35 @@ export default function AdminOrderDetail() {
                   </Form.Item>
                 </Col>
                 <Col xs={24} md={12}>
-                  <Form.Item label="Ghi chú / Điều khoản bổ sung hiển thị trên Hợp đồng" name="contract_note">
+                  <Form.Item
+                    label={
+                      <Space size={8} wrap>
+                        <span>Ghi chú / Điều khoản bổ sung hiển thị trên Hợp đồng</span>
+                        {String(editNoteValue || "").trim() && (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: "auto", fontSize: 12, color: "#BFA16A", fontWeight: 600 }}
+                            onClick={() => {
+                              const currentContractNote = String(form.getFieldValue("contract_note") || "").trim();
+                              const trimmedOrderNote = String(editNoteValue || "").trim();
+                              const nextValue = currentContractNote
+                                ? (currentContractNote.includes(trimmedOrderNote)
+                                  ? currentContractNote
+                                  : `${currentContractNote}\n${trimmedOrderNote}`)
+                                : trimmedOrderNote;
+                              form.setFieldsValue({ contract_note: nextValue });
+                              setIsDirty(true);
+                              message.success("Đã chép ghi chú đơn sang điều khoản hợp đồng!");
+                            }}
+                          >
+                            Chép từ ghi chú đơn
+                          </Button>
+                        )}
+                      </Space>
+                    }
+                    name="contract_note"
+                  >
                     <Input.TextArea
                       rows={3}
                       placeholder="Các điều khoản cam kết đặc biệt in vào hợp đồng (nếu có)..."
@@ -1315,7 +1374,8 @@ export default function AdminOrderDetail() {
               Tạo đơn & Gửi hợp đồng thành công!
             </Title>
             <Text type="secondary" style={{ display: "block", marginBottom: 20 }}>
-              Đơn đã được lưu, hợp đồng và mã QR đã được tạo. Trạng thái hiện tại: <strong>Đã gửi HĐ / Chờ cọc</strong>.
+              Đơn đã được lưu, hợp đồng và mã QR đã được tạo. Trạng thái hiện tại:{" "}
+              <strong>{getStatusConfig(booking?.status || "WAITING_PAYMENT").text}</strong>.
             </Text>
 
             {contractResult?.qr_code && (

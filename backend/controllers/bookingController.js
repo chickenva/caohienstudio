@@ -30,6 +30,7 @@ const moment = require("moment");
 const bcrypt = require("bcryptjs");
 const mailService = require("../services/mailService");
 const { generateQrDataUrl } = require("../utils/qrCode");
+const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
 const {
   generateBookingContractPdf,
   uploadBookingContractPdf,
@@ -186,6 +187,7 @@ const buildBookingResponse = async (booking, options = {}) => {
 
   const result = {
     ...bookingObj,
+    booking_code: formatBookingCode(bookingObj._id),
     schedule_phase: computeSchedulePhase(bookingObj),
     total_amount: paymentSummary.total_amount,
     paid_amount: paymentSummary.paid_amount,
@@ -327,7 +329,27 @@ const ACTIVE_STATUSES_FOR_CONFLICT = [
   "WAITING_PAYMENT",
   "CONFIRMED",
   "IN_PROGRESS",
+  "DEPOSITED",
 ];
+
+// Kiểm tra một ngày (YYYY-MM-DD) có rơi vào ngày nghỉ tạm đóng cửa (is_closed: true) của Studio không
+const findClosedHolidayForDate = async (shootDateStr) => {
+  const closedHolidays = await Holiday.find({ is_active: true, is_closed: true }).lean();
+  const targetMmDd = shootDateStr.slice(5);
+  return closedHolidays.find((holiday) => {
+    if (!holiday.start_date || !holiday.end_date) return false;
+    if (holiday.is_recurring_yearly) {
+      const startMmDd = String(holiday.start_date).slice(5);
+      const endMmDd = String(holiday.end_date).slice(5);
+      if (startMmDd <= endMmDd) {
+        return targetMmDd >= startMmDd && targetMmDd <= endMmDd;
+      }
+      // Khoảng lặp qua giao thừa (VD: 12-30 → 01-02)
+      return targetMmDd >= startMmDd || targetMmDd <= endMmDd;
+    }
+    return shootDateStr >= holiday.start_date && shootDateStr <= holiday.end_date;
+  }) || null;
+};
 
 // Query dùng chung: chỉ các đơn chưa hủy/chưa hoàn thành mới chiếm lịch.
 const activeStatusQuery = {
@@ -419,7 +441,7 @@ const sendConflictResponse = (res, conflictBooking, message) => {
 exports.createBookingRequest = async (req, res) => {
   try {
     // Guard: admin không được tạo đơn qua luồng khách hàng
-    if (req.user?.role === "ADMIN") {
+    if (req.user?.isSuperAdmin || req.user?.role === "ADMIN") {
       return res.status(403).json({
         message:
           "Tài khoản quản trị không thể đặt lịch qua luồng khách hàng. Vui lòng dùng chức năng 'Tạo đơn đặt hộ' trong trang quản lý.",
@@ -464,6 +486,13 @@ exports.createBookingRequest = async (req, res) => {
     let guestCustomer = null;
     if (customerId) {
       accountCustomer = await User.findById(customerId).select("full_name email phone role is_active");
+      if (accountCustomer?.role === "ADMIN") {
+        return res.status(403).json({
+          message:
+            "Tài khoản quản trị không thể đặt lịch qua luồng khách hàng. Vui lòng dùng chức năng 'Tạo đơn đặt hộ' trong trang quản lý.",
+          code: "ADMIN_NOT_ALLOWED",
+        });
+      }
       if (!accountCustomer || accountCustomer.role !== "CUSTOMER" || !accountCustomer.is_active) {
         return res.status(401).json({ message: "Tài khoản không hợp lệ hoặc đã bị khóa." });
       }
@@ -493,11 +522,26 @@ exports.createBookingRequest = async (req, res) => {
         email: normalizedEmail,
         phone: normalizedPhone,
       };
+      // Nếu email đã xác thực OTP khớp tài khoản CUSTOMER có sẵn, tự liên kết đơn để khách xem được khi đăng nhập
+      const existingCustomer = await User.findOne({
+        email: normalizedEmail,
+        role: "CUSTOMER",
+        is_active: true,
+      }).select("_id");
+      if (existingCustomer) {
+        guestCustomer.linkedCustomerId = existingCustomer._id;
+      }
     }
 
     // Kiểm tra đơn đang xử lý
-    const customerBookingFilter = customerId
-      ? { $or: [{ customer_id: customerId }, { customer_email: accountCustomer.email.toLowerCase() }] }
+    const resolvedCustomerId = customerId || guestCustomer?.linkedCustomerId || null;
+    const customerBookingFilter = resolvedCustomerId
+      ? {
+          $or: [
+            { customer_id: resolvedCustomerId },
+            { customer_email: (accountCustomer?.email || guestCustomer?.email || "").toLowerCase() },
+          ],
+        }
       : { customer_email: guestCustomer.email };
     const activeBooking = await Booking.findOne({
       ...customerBookingFilter,
@@ -506,9 +550,10 @@ exports.createBookingRequest = async (req, res) => {
 
     if (activeBooking) {
       return res.status(400).json({
-        message: `Bạn đang có một đơn đặt lịch (mã: #${activeBooking._id.toString().slice(-6).toUpperCase()}) đang được xử lý. Vui lòng hoàn thành hoặc hủy đơn cũ trước khi đặt lịch mới.`,
+        message: `Bạn đang có một đơn đặt lịch (mã: ${formatBookingCodeWithHash(activeBooking._id)}) đang được xử lý. Vui lòng hoàn thành hoặc hủy đơn cũ trước khi đặt lịch mới.`,
         code: "HAS_PENDING_BOOKING",
         booking_id: activeBooking._id,
+        booking_code: formatBookingCode(activeBooking._id),
       });
     }
 
@@ -565,6 +610,13 @@ exports.createBookingRequest = async (req, res) => {
       const requestedDay = moment.utc(shoot_date, "YYYY-MM-DD").utcOffset(7, true);
       if (requestedDay.isBefore(moment().utcOffset(7).startOf("day"))) {
         return res.status(400).json({ message: "Không thể đặt lịch trong quá khứ" });
+      }
+      const closedHoliday = await findClosedHolidayForDate(shoot_date);
+      if (closedHoliday) {
+        return res.status(400).json({
+          message: `Studio tạm nghỉ vào ngày này (${closedHoliday.name}). Vui lòng chọn ngày khác.`,
+          code: "STUDIO_CLOSED_HOLIDAY",
+        });
       }
       if (shooting_session) {
         const times = getSessionTimes(shoot_date, shooting_session);
@@ -643,7 +695,7 @@ exports.createBookingRequest = async (req, res) => {
     const finalLocation = shooting_type === "STUDIO" ? STUDIO_LOCATION : (location || "");
 
     const newBooking = new Booking({
-      customer_id: customerId || null,
+      customer_id: resolvedCustomerId,
       customer_full_name: accountCustomer?.full_name || guestCustomer?.full_name,
       customer_email: accountCustomer?.email || guestCustomer?.email,
       customer_phone: accountCustomer?.phone || guestCustomer?.phone,
@@ -667,7 +719,7 @@ exports.createBookingRequest = async (req, res) => {
         ? { lat: STUDIO_ORIGIN.lat, lon: STUDIO_ORIGIN.lon }
         : { lat: null, lon: null },
       travel_destination_coordinates: destination_coordinates || { lat: null, lon: null },
-      note,
+      note: String(note || "").trim(),
       total_amount: totalAmount,
       deposit_percent: depositPercent,
       deposit_amount: depositAmount,
@@ -683,6 +735,7 @@ exports.createBookingRequest = async (req, res) => {
     try {
       const populatedBooking = await Booking.findById(booking._id)
         .populate("customer_id", "full_name email phone")
+        .populate("original_service_ids", "name base_price")
         .populate("service_id", "name base_price")
         .populate("extra_service_ids", "name base_price");
       if (populatedBooking) {
@@ -696,6 +749,7 @@ exports.createBookingRequest = async (req, res) => {
     return res.status(201).json({
       message: "Yêu cầu đặt lịch đã được gửi thành công. Studio sẽ liên hệ để tư vấn và chốt buổi, giờ chụp.",
       booking_id: booking._id,
+      booking_code: formatBookingCode(booking._id),
       status: booking.status,
       travel_estimate: travelEstimate,
     });
@@ -726,7 +780,17 @@ exports.getTravelEstimate = async (req, res) => {
 // Customer lấy toàn bộ đơn của chính mình.
 exports.getMyBookings = async (req, res) => {
   try {
+    if (req.user?.isSuperAdmin || req.user?.role === "ADMIN") {
+      return res.status(403).json({
+        message: "Tài khoản quản trị vui lòng xem danh sách đơn tại trang Quản lý đơn đặt lịch.",
+        code: "ADMIN_NOT_ALLOWED",
+      });
+    }
+
     const customerId = getCurrentUserId(req);
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      return res.status(401).json({ message: "Phiên đăng nhập không hợp lệ." });
+    }
 
     // Vẫn xử lý PENDING cũ để backward-compatible
     await markExpiredPendingBookings(customerId);
@@ -752,7 +816,19 @@ exports.getMyBookings = async (req, res) => {
 // Customer xem chi tiết một đơn của chính mình.
 exports.getBookingDetail = async (req, res) => {
   try {
+    if (req.user?.isSuperAdmin || req.user?.role === "ADMIN") {
+      return res.status(403).json({
+        message: "Tài khoản quản trị vui lòng xem chi tiết đơn tại trang Quản trị.",
+        code: "ADMIN_NOT_ALLOWED",
+      });
+    }
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
+    }
     const customerId = getCurrentUserId(req);
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      return res.status(401).json({ message: "Phiên đăng nhập không hợp lệ." });
+    }
 
     await markExpiredPendingBookings(customerId);
 
@@ -788,7 +864,19 @@ exports.getBookingDetail = async (req, res) => {
 // Customer kiểm tra nhanh trạng thái đơn/thanh toán.
 exports.checkPaymentStatus = async (req, res) => {
   try {
+    if (req.user?.isSuperAdmin || req.user?.role === "ADMIN") {
+      return res.status(403).json({
+        message: "Tài khoản quản trị không sử dụng endpoint kiểm tra đơn của khách hàng.",
+        code: "ADMIN_NOT_ALLOWED",
+      });
+    }
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
+    }
     const customerId = getCurrentUserId(req);
+    if (!customerId || !mongoose.Types.ObjectId.isValid(customerId)) {
+      return res.status(401).json({ message: "Phiên đăng nhập không hợp lệ." });
+    }
 
     await markExpiredPendingBookings(customerId);
 
@@ -825,11 +913,15 @@ exports.checkPaymentStatus = async (req, res) => {
 // Customer hủy đơn khi còn REQUESTED hoặc đang chờ cọc (bao gồm trạng thái legacy).
 exports.cancelMyBooking = async (req, res) => {
   try {
-    if (req.user?.role === "ADMIN") {
+    if (req.user?.isSuperAdmin || req.user?.role === "ADMIN") {
       return res.status(403).json({
         message: "Tài khoản quản trị không thể hủy đơn qua luồng khách hàng.",
         code: "ADMIN_NOT_ALLOWED",
       });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
     }
 
     const customerId = getCurrentUserId(req);
@@ -896,6 +988,9 @@ exports.getContractByToken = async (req, res) => {
 
     if (!token) {
       return res.status(400).json({ message: "Thiếu token xác thực hợp đồng" });
+    }
+    if (!mongoose.Types.ObjectId.isValid(bookingId)) {
+      return res.status(404).json({ message: "Hợp đồng không tồn tại hoặc link đã hết hạn" });
     }
 
     const booking = await Booking.findOne({
@@ -1058,8 +1153,8 @@ exports.confirmContract = async (req, res) => {
         : Math.round((totalAmount * (booking.deposit_percent || 30)) / 100);
 
       // Tạo nội dung chuyển khoản gợi ý
-      const bookingCode = booking._id.toString().slice(-6).toUpperCase();
-      const customerPhone = booking.customer_id?.phone || "";
+      const bookingCode = formatBookingCode(booking._id);
+      const customerPhone = getBookingCustomer(booking).phone || "";
       const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
 
       return res.status(200).json({
@@ -1097,8 +1192,8 @@ exports.confirmContract = async (req, res) => {
     await booking.save();
 
     // Tạo nội dung chuyển khoản gợi ý cho khách
-    const bookingCode = booking._id.toString().slice(-6).toUpperCase();
-    const customerPhone = booking.customer_id?.phone || "";
+    const bookingCode = formatBookingCode(booking._id);
+    const customerPhone = getBookingCustomer(booking).phone || "";
     const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
 
     return res.status(200).json({
@@ -1280,9 +1375,10 @@ exports.createBookingForAdmin = async (req, res) => {
 
     if (activeBooking) {
       return res.status(400).json({
-        message: `Khách hàng đang có đơn hàng (mã: #${activeBooking._id.toString().slice(-6).toUpperCase()}) chưa hoàn thành. Vui lòng xử lý đơn đó trước.`,
+        message: `Khách hàng đang có đơn hàng (mã: ${formatBookingCodeWithHash(activeBooking._id)}) chưa hoàn thành. Vui lòng xử lý đơn đó trước.`,
         code: "HAS_PENDING_BOOKING",
         booking_id: activeBooking._id,
+        booking_code: formatBookingCode(activeBooking._id),
       });
     }
 
@@ -1396,8 +1492,8 @@ exports.createBookingForAdmin = async (req, res) => {
       return res.status(400).json({ message: "Tổng tiền không hợp lệ" });
     }
 
-    const depositPercent = 30;
-    const defaultDepositAmount = Math.round((finalTotalAmount * depositPercent) / 100);
+    const defaultDepositPercent = 30;
+    const defaultDepositAmount = Math.round((finalTotalAmount * defaultDepositPercent) / 100);
     const hasExplicitDeposit = deposit_amount !== undefined && deposit_amount !== null && deposit_amount !== "";
     const hasExplicitPaid = paid_amount !== undefined && paid_amount !== null && paid_amount !== "";
     const finalDepositAmount = hasExplicitDeposit
@@ -1410,6 +1506,9 @@ exports.createBookingForAdmin = async (req, res) => {
     if (finalDepositAmount > finalTotalAmount) {
       return res.status(400).json({ message: "Tiền cọc quy định không được lớn hơn tổng tiền đơn hàng" });
     }
+    const depositPercent = hasExplicitDeposit && finalTotalAmount > 0
+      ? Math.min(100, Math.max(0, Math.round((finalDepositAmount / finalTotalAmount) * 100)))
+      : defaultDepositPercent;
 
     const finalLocation = effectiveShootingType === "STUDIO" ? STUDIO_LOCATION : trimmedLocation;
     const targetStatus = ["REQUESTED", "CONFIRMED"].includes(status) ? status : "REQUESTED";
@@ -1552,6 +1651,9 @@ exports.createBookingForAdmin = async (req, res) => {
 exports.updateBookingInfo = async (req, res) => {
   try {
     const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
+    }
     const {
       service_ids,
       service_id, // backward compat
@@ -1612,8 +1714,13 @@ exports.updateBookingInfo = async (req, res) => {
     let autoRecalcTotal = false;
 
     if (service_ids && Array.isArray(service_ids) && service_ids.length > 0) {
-      booking.original_service_ids = service_ids;
-      booking.service_id = service_ids[0];
+      const normalizedMainIds = [...new Set(service_ids.map((item) => String(item || "")).filter(Boolean))];
+      const foundServices = await Service.find({ _id: { $in: normalizedMainIds } });
+      if (foundServices.length !== normalizedMainIds.length) {
+        return res.status(400).json({ message: "Một hoặc nhiều gói dịch vụ chính không hợp lệ" });
+      }
+      booking.original_service_ids = normalizedMainIds;
+      booking.service_id = normalizedMainIds[0];
       autoRecalcTotal = true;
     } else if (service_id && String(service_id) !== String(booking.service_id?._id || booking.service_id)) {
       const service = await Service.findById(service_id);
@@ -1679,6 +1786,14 @@ exports.updateBookingInfo = async (req, res) => {
         return res.status(400).json({ message: e.message });
       }
       booking.shooting_session = newShootingSession;
+    } else if (shoot_date) {
+      const parsedShootDate = moment.utc(shoot_date, "YYYY-MM-DD", true);
+      if (!parsedShootDate.isValid()) {
+        return res.status(400).json({ message: "Ngày chụp không hợp lệ." });
+      }
+      const requestedDay = moment.utc(shoot_date, "YYYY-MM-DD").utcOffset(7, true);
+      booking.start_time = requestedDay.clone().hour(8).minute(0).second(0).millisecond(0).utc().toDate();
+      booking.end_time = requestedDay.clone().hour(12).minute(0).second(0).millisecond(0).utc().toDate();
     }
 
     if (schedule_note !== undefined) {
@@ -1706,8 +1821,8 @@ exports.updateBookingInfo = async (req, res) => {
       return res.status(400).json({ message: "Vui lòng nhập địa điểm ngoại cảnh" });
     }
 
-    if (note !== undefined) booking.note = note;
-    if (contract_note !== undefined) booking.contract_note = contract_note;
+    if (note !== undefined) booking.note = String(note || "").trim();
+    if (contract_note !== undefined) booking.contract_note = String(contract_note || "").trim();
 
     // Cập nhật thông tin khách hàng
     if (customer_full_name !== undefined) {
@@ -1717,59 +1832,66 @@ exports.updateBookingInfo = async (req, res) => {
       booking.customer_phone = String(customer_phone || "").trim();
     }
     if (customer_email !== undefined) {
-      booking.customer_email = String(customer_email || "").trim().toLowerCase();
+      const normalizedEmail = String(customer_email || "").trim().toLowerCase();
+      if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+        return res.status(400).json({ message: "Email khách hàng không hợp lệ." });
+      }
+      booking.customer_email = normalizedEmail;
     }
 
     // Cập nhật nhân sự
     if (assigned_staff_ids !== undefined) booking.assigned_staff_ids = assigned_staff_ids;
     if (external_staff !== undefined) booking.external_staff = external_staff;
 
-    if (travel_distance_km !== undefined) {
-      booking.travel_distance_km = travel_distance_km === null ? null : Number(travel_distance_km);
-    }
-    if (travel_pricing_source !== undefined) {
-      booking.travel_pricing_source = travel_pricing_source;
-    }
-    if (travel_destination_id !== undefined) {
-      booking.travel_destination_id = travel_destination_id;
-    }
-    if (travel_destination_coordinates !== undefined) {
-      booking.travel_destination_coordinates = travel_destination_coordinates;
-    }
+    if (booking.shooting_type !== "STUDIO") {
+      if (travel_distance_km !== undefined) {
+        booking.travel_distance_km = travel_distance_km === null ? null : Number(travel_distance_km);
+      }
+      if (travel_pricing_source !== undefined) {
+        booking.travel_pricing_source = travel_pricing_source;
+      }
+      if (travel_destination_id !== undefined) {
+        booking.travel_destination_id = travel_destination_id;
+      }
+      if (travel_destination_coordinates !== undefined) {
+        booking.travel_destination_coordinates = travel_destination_coordinates;
+      }
 
-    if (travel_surcharge_amount !== undefined && travel_surcharge_amount !== null) {
-      const amount = Number(travel_surcharge_amount);
-      if (!Number.isFinite(amount) || amount < 0) {
-        return res.status(400).json({ message: "Phụ thu di chuyển không hợp lệ." });
+      if (travel_surcharge_amount !== undefined && travel_surcharge_amount !== null) {
+        const amount = Number(travel_surcharge_amount);
+        if (!Number.isFinite(amount) || amount < 0) {
+          return res.status(400).json({ message: "Phụ thu di chuyển không hợp lệ." });
+        }
+        booking.travel_surcharge_amount = amount;
+        if (travel_surcharge_status === undefined) {
+          booking.travel_surcharge_status = amount === 0 ? "NOT_APPLICABLE" : "ESTIMATED";
+        }
       }
-      booking.travel_surcharge_amount = amount;
-      if (travel_surcharge_status === undefined) {
-        booking.travel_surcharge_status = (booking.shooting_type === "STUDIO" || amount === 0)
-          ? "NOT_APPLICABLE"
-          : "ESTIMATED";
+      if (travel_surcharge_status !== undefined) {
+        if (!["NOT_APPLICABLE", "ESTIMATED", "QUOTE_REQUIRED"].includes(travel_surcharge_status)) {
+          return res.status(400).json({ message: "Trạng thái phụ thu di chuyển không hợp lệ." });
+        }
+        booking.travel_surcharge_status = travel_surcharge_status;
+        if (travel_surcharge_status === "QUOTE_REQUIRED" || travel_surcharge_status === "NOT_APPLICABLE") {
+          booking.travel_surcharge_amount = 0;
+        }
+      } else if (Number(booking.travel_surcharge_amount || 0) > 0 && booking.travel_surcharge_status === "QUOTE_REQUIRED") {
+        booking.travel_surcharge_status = "ESTIMATED";
       }
-    }
-    if (travel_surcharge_status !== undefined) {
-      if (!["NOT_APPLICABLE", "ESTIMATED", "QUOTE_REQUIRED"].includes(travel_surcharge_status)) {
-        return res.status(400).json({ message: "Trạng thái phụ thu di chuyển không hợp lệ." });
-      }
-      booking.travel_surcharge_status = travel_surcharge_status;
-      if (travel_surcharge_status === "QUOTE_REQUIRED" || travel_surcharge_status === "NOT_APPLICABLE") {
-        booking.travel_surcharge_amount = 0;
-      }
-    } else if (Number(booking.travel_surcharge_amount || 0) > 0 && booking.travel_surcharge_status === "QUOTE_REQUIRED") {
-      booking.travel_surcharge_status = "ESTIMATED";
     }
 
     // Cập nhật tài chính
-    let newTotalAmount = booking.total_amount;
+    const previousTotalAmount = Number(booking.total_amount || 0);
+    let newTotalAmount = previousTotalAmount;
+    let totalAmountChanged = false;
 
     if (total_amount !== undefined && total_amount !== null) {
       newTotalAmount = Number(total_amount);
-      if (newTotalAmount < 0) {
+      if (!Number.isFinite(newTotalAmount) || newTotalAmount < 0) {
         return res.status(400).json({ message: "Tổng tiền không hợp lệ" });
       }
       booking.total_amount = newTotalAmount;
+      totalAmountChanged = newTotalAmount !== previousTotalAmount;
       autoRecalcTotal = false;
     } else if (autoRecalcTotal) {
       const mainIds = [...new Set([
@@ -1785,19 +1907,26 @@ exports.updateBookingInfo = async (req, res) => {
       }
       newTotalAmount = mainPrice + addonPrice + Number(booking.travel_surcharge_amount || 0);
       booking.total_amount = newTotalAmount;
+      totalAmountChanged = newTotalAmount !== previousTotalAmount;
     }
 
-    // Cập nhật tiền cọc - cố định 30%
-    booking.deposit_percent = 30;
-    if (autoRecalcTotal && deposit_amount === undefined) {
-      booking.deposit_amount = Math.round((newTotalAmount * 30) / 100);
-    }
+    // Cập nhật tiền cọc & đồng bộ tỷ lệ cọc (%) thực tế
     if (deposit_amount !== undefined && deposit_amount !== null) {
       const amt = Number(deposit_amount);
-      if (amt < 0) {
+      if (!Number.isFinite(amt) || amt < 0) {
         return res.status(400).json({ message: "Tiền cọc không hợp lệ" });
       }
       booking.deposit_amount = amt;
+      booking.deposit_percent = newTotalAmount > 0
+        ? Math.min(100, Math.max(0, Math.round((amt / newTotalAmount) * 100)))
+        : 30;
+    } else if (autoRecalcTotal || totalAmountChanged) {
+      const effectivePct = Number.isFinite(Number(booking.deposit_percent)) ? Number(booking.deposit_percent) : 30;
+      booking.deposit_percent = effectivePct;
+      booking.deposit_amount = Math.round((newTotalAmount * effectivePct) / 100);
+    }
+    if (Number(booking.deposit_amount || 0) > Number(booking.total_amount || 0)) {
+      return res.status(400).json({ message: "Tiền cọc không được lớn hơn tổng tiền đơn" });
     }
 
     // Chỉ chặn cứng nếu client truyền cờ strict_conflict_check, còn mặc định cho phép Admin lưu và quản lý trên Thời khóa biểu
@@ -2047,7 +2176,7 @@ exports.getStudioBusySlots = async (req, res) => {
 
     const bookings = await Booking.find(baseQuery)
       .populate("service_id", "name")
-      .select("start_time end_time service_id shooting_type shooting_session status is_custom_schedule_time schedule_note customer_full_name");
+      .select("start_time end_time service_id shooting_type shooting_session status is_custom_schedule_time");
 
     return res.status(200).json(bookings);
   } catch (error) {
@@ -2330,8 +2459,8 @@ exports.rescheduleBooking = async (req, res) => {
     }
 
     // Cập nhật ghi chú nếu có
-    if (note !== undefined) booking.note = note;
-    if (contract_note !== undefined) booking.contract_note = contract_note;
+    if (note !== undefined) booking.note = String(note || "").trim();
+    if (contract_note !== undefined) booking.contract_note = String(contract_note || "").trim();
 
     // Đảm bảo có contract_token (nếu chưa có thì tạo mới)
     if (!booking.contract_token) {
@@ -2367,6 +2496,7 @@ exports.rescheduleBooking = async (req, res) => {
     const pdfDownloadUrl = buildContractPdfApiUrl(req, booking, { download: true });
 
     const populatedBooking = await Booking.findById(booking._id)
+      .populate("customer_id", "full_name email phone")
       .populate("assigned_staff_ids", "full_name email");
 
     // Gửi email thông báo dời lịch cho khách (fire-and-forget, không block response)
@@ -2455,27 +2585,6 @@ exports.previewContractPdfFromTemplate = async (req, res) => {
       return res.status(400).json({ message: "Đơn không ở trạng thái có thể xem trước hợp đồng." });
     }
     const generated = await generateBookingContractPdf(booking, req.body || {});
-
-    // Đồng bộ ngầm file PDF hợp đồng nếu đơn đã có hợp đồng hoặc đã gửi hợp đồng
-    if (booking.contract_token || booking.contract_file_url || ["WAITING_PAYMENT", "CONTRACT_SENT", "CONFIRMED"].includes(booking.status)) {
-      const bookingCode = String(booking._id).slice(-8).toUpperCase();
-      const fileName = booking.contract_original_name || `Hop-dong-${bookingCode}.pdf`;
-      uploadBookingContractPdf(generated.buffer, bookingCode)
-        .then(async (uploaded) => {
-          if (uploaded?.secure_url) {
-            await Booking.updateOne(
-              { _id: booking._id },
-              {
-                $set: {
-                  contract_file_url: uploaded.secure_url,
-                  contract_original_name: fileName,
-                },
-              },
-            );
-          }
-        })
-        .catch((err) => console.warn("[previewContractPdfFromTemplate] Lỗi đồng bộ file hợp đồng lên Cloudinary:", err.message));
-    }
 
     res.set("Content-Type", "application/pdf");
     res.set("Content-Disposition", "inline; filename=contract-preview.pdf");
@@ -2724,6 +2833,7 @@ exports.getContractInfo = async (req, res) => {
 
     const booking = await Booking.findById(id)
       .populate("customer_id", "full_name email phone")
+      .populate("original_service_ids", "name")
       .populate("service_id", "name");
 
     if (!booking) {
@@ -2742,11 +2852,14 @@ exports.getContractInfo = async (req, res) => {
     const pdfUrl = buildContractPdfApiUrl(req, booking);
 
     const qrCodeDataUrl = await generateQrDataUrl(contractLink);
+    const mainNames = Array.isArray(booking.original_service_ids) && booking.original_service_ids.length > 0
+      ? booking.original_service_ids.map((s) => s?.name).filter(Boolean)
+      : (booking.service_id?.name ? [booking.service_id.name] : []);
 
     return res.status(200).json({
       booking_id: booking._id,
-      customer_name: booking.customer_id?.full_name || booking.customer_full_name,
-      service_name: booking.service_id?.name,
+      customer_name: getBookingCustomer(booking).full_name,
+      service_name: mainNames.join(", "),
       status: booking.status,
       contract_link: contractLink,
       qr_code: qrCodeDataUrl,
@@ -2844,6 +2957,7 @@ exports.getAdminTimetable = async (req, res) => {
 
       return {
         ...obj,
+        booking_code: formatBookingCode(obj._id),
         shoot_date_str: dateStr,
         start_time_str: startTimeStr,
         end_time_str: endTimeStr,
@@ -2869,7 +2983,7 @@ exports.getAdminTimetable = async (req, res) => {
         if (a._start_ms < b._end_ms && a._end_ms > b._start_ms) {
           a.overlapping_bookings.push({
             _id: b._id,
-            booking_code: String(b._id).slice(-6).toUpperCase(),
+            booking_code: formatBookingCode(b._id),
             customer_name: b.customer_full_name || b.customer_id?.full_name || "Khách hàng",
             shooting_type: b.shooting_type,
             start_time_str: b.start_time_str,
@@ -3005,7 +3119,7 @@ exports.updateBookingSchedule = async (req, res) => {
       booking,
       overlaps: overlaps.map((item) => ({
         _id: item._id,
-        booking_code: String(item._id).slice(-6).toUpperCase(),
+        booking_code: formatBookingCode(item._id),
         customer_name: item.customer_full_name || item.customer_id?.full_name || "Khách hàng",
         shooting_type: item.shooting_type,
         start_time_str: moment(item.start_time).utcOffset(7).format("HH:mm"),
@@ -3076,6 +3190,7 @@ exports.getPublicSchedule = async (req, res) => {
       days[dateKey].totalSlots += 1;
       if (b.shooting_type === "STUDIO") days[dateKey].studioSlots += 1;
       if (b.shooting_type === "OUTDOOR") days[dateKey].outdoorSlots += 1;
+      days[dateKey].isNearlyFull = days[dateKey].totalSlots >= 2;
 
       days[dateKey].slots.push({
         start_time_label: startLocal.format("HH:mm"),
@@ -3083,7 +3198,7 @@ exports.getPublicSchedule = async (req, res) => {
         shooting_type: b.shooting_type || "STUDIO",
         shooting_session: b.shooting_session || "MORNING",
         status: b.status,
-        is_confirmed: ["CONFIRMED", "IN_PROGRESS"].includes(b.status),
+        is_confirmed: ["CONFIRMED", "IN_PROGRESS", "DEPOSITED"].includes(b.status),
         is_extended: Boolean(b.is_custom_schedule_time),
       });
     });

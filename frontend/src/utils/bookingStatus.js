@@ -9,6 +9,30 @@
  *   - AWAITING_SETTLEMENT : Đã qua giờ chụp, chờ tất toán & bàn giao
  */
 
+export const BOOKING_CODE_LENGTH = 8;
+
+/**
+ * Chuẩn hóa mã đơn đặt lịch thống nhất giữa Khách hàng, Quản trị, Email và Hợp đồng PDF:
+ * luôn lấy 8 ký tự cuối viết hoa của Booking._id (hiển thị dạng #XXXXXXXX).
+ */
+export const formatBookingCode = (bookingOrId) => {
+  if (!bookingOrId) return "";
+  if (typeof bookingOrId === "object") {
+    if (bookingOrId.booking_code) {
+      return String(bookingOrId.booking_code).replace(/^#/, "").trim().toUpperCase();
+    }
+    if ("_id" in bookingOrId) {
+      return String(bookingOrId._id || "").trim().slice(-BOOKING_CODE_LENGTH).toUpperCase();
+    }
+  }
+  return String(bookingOrId).trim().slice(-BOOKING_CODE_LENGTH).toUpperCase();
+};
+
+export const formatBookingCodeWithHash = (bookingOrId) => {
+  const code = formatBookingCode(bookingOrId);
+  return code ? `#${code}` : "";
+};
+
 export const normalizeBookingStatus = (status) => {
   if (!status) return "REQUESTED";
   if (["CONTRACT_SENT", "PENDING"].includes(status)) return "WAITING_PAYMENT";
@@ -134,4 +158,52 @@ export const getBookingSchedulePhase = (booking) => {
     customerText: "Đã chụp · Chờ bàn giao",
     color: "purple",
   };
+};
+
+const CUSTOMER_SESSION_LABELS = {
+  MORNING: "Buổi sáng (08:00 – 12:00)",
+  AFTERNOON: "Buổi chiều (13:00 – 17:00)",
+  EVENING: "Buổi tối (17:30 – 21:30)",
+  FULL_DAY: "Cả ngày (08:00 – 17:00)",
+  CUSTOM: "Khung giờ tùy chỉnh",
+};
+
+const CUSTOMER_SESSION_SHORT_NAMES = {
+  MORNING: "Buổi sáng",
+  AFTERNOON: "Buổi chiều",
+  EVENING: "Buổi tối",
+  FULL_DAY: "Cả ngày",
+};
+
+const formatVnHHmm = (value) => {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const vnDate = new Date(date.getTime() + 7 * 60 * 60 * 1000);
+  const hh = String(vnDate.getUTCHours()).padStart(2, "0");
+  const mm = String(vnDate.getUTCMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+};
+
+/**
+ * Định dạng buổi/giờ chụp hiển thị cho khách hàng (đồng bộ với Hợp đồng PDF).
+ * Chỉ hiển thị giờ tùy chỉnh khi bật use_custom_time_on_contract hoặc session === "CUSTOM";
+ * không làm lộ giờ cộng thêm di chuyển nội bộ của Thời khóa biểu Admin.
+ */
+export const formatCustomerSessionLabel = (booking) => {
+  const session = booking?.shooting_session;
+  if (!session) {
+    return "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ";
+  }
+  const startMs = booking?.start_time ? new Date(booking.start_time).getTime() : NaN;
+  const endMs = booking?.end_time ? new Date(booking.end_time).getTime() : NaN;
+  const hasValidRange = !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs;
+
+  if (hasValidRange && (booking?.use_custom_time_on_contract || session === "CUSTOM")) {
+    const range = `${formatVnHHmm(startMs)} – ${formatVnHHmm(endMs)}`;
+    const shortName = CUSTOMER_SESSION_SHORT_NAMES[session];
+    return shortName ? `${shortName} (${range})` : `Khung giờ riêng (${range})`;
+  }
+
+  return CUSTOMER_SESSION_LABELS[session] || session;
 };

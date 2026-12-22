@@ -2,7 +2,7 @@
  * BookingDetail.jsx
  * Trang chi tiết đơn đặt lịch của khách hàng.
  */
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import {
   Card,
@@ -13,7 +13,6 @@ import {
   Spin,
   Space,
   Alert,
-  Statistic,
   Modal,
   Row,
   Col,
@@ -22,7 +21,6 @@ import {
   Steps,
 } from "antd";
 import {
-  CreditCardOutlined,
   ArrowLeftOutlined,
   CloseCircleOutlined,
   ReloadOutlined,
@@ -36,13 +34,20 @@ import {
   getStatusConfig,
   normalizeBookingStatus,
   getBookingSchedulePhase,
+  formatBookingCodeWithHash,
+  formatCustomerSessionLabel,
 } from "../../utils/bookingStatus";
 
-const { Countdown } = Statistic;
 const { Text, Paragraph } = Typography;
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#BFA16A";
+
+const PAYMENT_METHOD_LABELS = {
+  CASH: "Tiền mặt tại Studio",
+  TRANSFER: "Chuyển khoản ngân hàng",
+  MANUAL: "Thanh toán thủ công",
+};
 
 // Định dạng tiền VND trong chi tiết đơn.
 const formatCurrency = (value) => {
@@ -136,37 +141,52 @@ const BookingDetail = () => {
   const navigate = useNavigate();
 
   const [booking, setBooking] = useState(null);
-  const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [repayLoading, setRepayLoading] = useState(false);
   const [cancelLoading, setCancelLoading] = useState(false);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
 
-  useEffect(() => {
-    fetchBooking();
-  }, [id]);
+  // Lấy chi tiết booking từ backend.
+  const fetchBooking = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      navigate("/login", { replace: true, state: { returnTo: `/customer/my-bookings/${id}` } });
+      return;
+    }
 
-  // Lấy chi tiết booking và lịch sử payment từ backend.
-  const fetchBooking = async () => {
+    try {
+      const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+      if (storedUser?.role === "ADMIN") {
+        navigate(`/admin/orders/${id}`, { replace: true });
+        return;
+      }
+    } catch {
+      // ignore parse error
+    }
+
     setLoading(true);
 
     try {
-      const token = localStorage.getItem("token");
-
       const res = await axios.get(`${API_URL}/bookings/${id}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
       setBooking(res.data.booking);
-      setPayments(res.data.payments || res.data.booking?.payments || []);
     } catch (err) {
+      if (err.response?.status === 401) {
+        navigate("/login", { replace: true, state: { returnTo: `/customer/my-bookings/${id}` } });
+        return;
+      }
       message.error(
         err.response?.data?.message || "Không thể tải chi tiết đơn hàng",
       );
     } finally {
       setLoading(false);
     }
-  };
+  }, [id, navigate]);
+
+  useEffect(() => {
+    fetchBooking();
+  }, [fetchBooking]);
 
   // Điều hướng tới trang hợp đồng & hướng dẫn thanh toán.
   const handleGoToContract = () => {
@@ -193,6 +213,7 @@ const BookingDetail = () => {
       );
 
       message.success(res.data.message || "Hủy đơn thành công");
+      setCancelModalOpen(false);
       fetchBooking();
     } catch (err) {
       message.error(err.response?.data?.message || "Không thể hủy đơn");
@@ -224,13 +245,6 @@ const BookingDetail = () => {
       },
     });
   };
-
-  // Tính deadline đếm ngược cho đơn PENDING legacy.
-  const deadline = useMemo(() => {
-    if (!booking?.expires_at) return null;
-    const expiresAt = dayjs(booking.expires_at);
-    return expiresAt.isAfter(dayjs()) ? expiresAt.valueOf() : null;
-  }, [booking]);
 
   // Lấy danh sách dịch vụ chính (không có dấu +)
   const mainServicesList = useMemo(() => {
@@ -280,23 +294,6 @@ const BookingDetail = () => {
     );
   }
 
-  // Khi hết giờ thanh toán, gọi backend kiểm tra và cập nhật trạng thái.
-  const handleCountdownFinish = async () => {
-    message.warning("Đơn hàng đã quá hạn thanh toán. Đang cập nhật trạng thái...");
-
-    try {
-      const token = localStorage.getItem("token");
-
-      await axios.get(`${API_URL}/bookings/${id}/check-status`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      fetchBooking();
-    } catch (err) {
-      fetchBooking();
-    }
-  };
-
   return (
     <div style={{ maxWidth: "1000px", margin: "40px auto", padding: "0 20px" }}>
       <Card
@@ -338,9 +335,15 @@ const BookingDetail = () => {
 
           <Col xs={24} sm={12} md={6}>
             <Card size="small" style={{ borderRadius: 8 }}>
-              <div style={{ color: "#888", fontSize: 12 }}>Tiền cọc (30%)</div>
+              <div style={{ color: "#888", fontSize: 12 }}>
+                Tiền cọc ({booking.deposit_percent || 30}%)
+              </div>
               <strong style={{ fontSize: 20, color: "#2F2F2F" }}>
-                {formatCurrency(Math.round((booking.total_amount || 0) * 0.3))}
+                {formatCurrency(
+                  booking.deposit_amount !== undefined && booking.deposit_amount !== null
+                    ? booking.deposit_amount
+                    : Math.round((booking.total_amount || 0) * 0.3),
+                )}
               </strong>
             </Card>
           </Col>
@@ -377,7 +380,9 @@ const BookingDetail = () => {
         {/* Bảng chi tiết đơn đặt lịch chuẩn thứ tự flow booking */}
         <Descriptions bordered column={1} labelStyle={{ fontWeight: 600, width: "220px", color: "#444" }}>
           <Descriptions.Item label="Mã đơn hàng">
-            <span style={{ fontFamily: "monospace", fontWeight: 600 }}>{booking._id}</span>
+            <Text code copyable={{ text: formatBookingCodeWithHash(booking) }} style={{ fontWeight: 700, fontSize: 15 }}>
+              {formatBookingCodeWithHash(booking)}
+            </Text>
           </Descriptions.Item>
 
           <Descriptions.Item label="Hình thức chụp">
@@ -393,14 +398,18 @@ const BookingDetail = () => {
           </Descriptions.Item>
 
           <Descriptions.Item label="Buổi chụp">
-            {booking.shooting_session === "MORNING" ? "Buổi sáng (08:00–12:00)" :
-              booking.shooting_session === "AFTERNOON" ? "Buổi chiều (13:00–17:00)" :
-                booking.shooting_session === "EVENING" ? "Buổi tối (17:30–21:30)" :
-                  booking.shooting_session === "FULL_DAY" ? "Cả ngày (08:00–17:00)" :
-                    booking.shooting_session === "CUSTOM" && booking.start_time && booking.end_time
-                      ? `Khung giờ riêng (${dayjs(booking.start_time).format("HH:mm")}–${dayjs(booking.end_time).format("HH:mm")})` :
-                      "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ"}
+            {formatCustomerSessionLabel(booking)}
           </Descriptions.Item>
+
+          {booking.shooting_type === "OUTDOOR" && (
+            <Descriptions.Item label="Phụ thu di chuyển">
+              {booking.travel_surcharge_status === "QUOTE_REQUIRED"
+                ? "Studio xác nhận riêng (chưa gồm trong tổng)"
+                : `${formatCurrency(booking.travel_surcharge_amount || 0)}${
+                    booking.travel_distance_km != null ? ` (${booking.travel_distance_km} km một chiều)` : ""
+                  }`}
+            </Descriptions.Item>
+          )}
 
           <Descriptions.Item label="Dịch vụ chính">
             {mainServicesList.length > 0 ? (
@@ -442,13 +451,19 @@ const BookingDetail = () => {
             )}
           </Descriptions.Item>
 
-          <Descriptions.Item label="Ghi chú">
+          <Descriptions.Item label="Ghi chú đơn hàng">
             {booking.note ? (
-              <span style={{ fontStyle: "italic", color: "#555" }}>"{booking.note}"</span>
+              <span style={{ fontStyle: "italic", color: "#555", whiteSpace: "pre-wrap" }}>"{booking.note}"</span>
             ) : (
               <span style={{ color: "#999", fontStyle: "italic" }}>Không có</span>
             )}
           </Descriptions.Item>
+
+          {booking.contract_note && (
+            <Descriptions.Item label="Điều khoản / Ghi chú hợp đồng">
+              <div style={{ whiteSpace: "pre-wrap", color: "#333" }}>{booking.contract_note}</div>
+            </Descriptions.Item>
+          )}
 
           <Descriptions.Item label="Trạng thái đơn">
             {renderOrderStatus(displayOrderStatus, booking)}
@@ -459,7 +474,9 @@ const BookingDetail = () => {
           </Descriptions.Item>
 
           <Descriptions.Item label="Phương thức thanh toán">
-            {booking.latest_payment?.payment_method || "Chưa có"}
+            {booking.latest_payment?.payment_method
+              ? (PAYMENT_METHOD_LABELS[booking.latest_payment.payment_method] || booking.latest_payment.payment_method)
+              : "Chưa có"}
           </Descriptions.Item>
 
           <Descriptions.Item label="Thời gian thanh toán">
@@ -508,123 +525,155 @@ const BookingDetail = () => {
                   </Button>
                 )}
 
-                <Button
-                  danger
-                  size="large"
-                  icon={<CloseCircleOutlined />}
-                  loading={cancelLoading}
-                  onClick={() => setCancelModalOpen(true)}
-                  style={{
-                    display: canCancelBooking ? undefined : "none",
-                    height: "46px",
-                    padding: "0 28px",
-                  }}
-                >
-                  HỦY ĐƠN
-                </Button>
-
-                {/* Modal xác nhận hủy đơn */}
-                <Modal
-                  open={canCancelBooking && cancelModalOpen}
-                  onCancel={() => setCancelModalOpen(false)}
-                  footer={null}
-                  centered
-                  width={440}
-                  closable={!cancelLoading}
-                  maskClosable={!cancelLoading}
-                >
-                  <div style={{ textAlign: "center", padding: "8px 0 4px" }}>
-                    {/* Icon cảnh báo */}
-                    <ExclamationCircleFilled
-                      style={{
-                        fontSize: 56,
-                        color: "#ff4d4f",
-                        marginBottom: 16,
-                      }}
-                    />
-
-                    <div
-                      style={{
-                        fontSize: 18,
-                        fontWeight: 700,
-                        color: "#1a1a1a",
-                        marginBottom: 10,
-                      }}
-                    >
-                      Xác nhận hủy đơn đặt lịch?
-                    </div>
-
-                    <Paragraph
-                      style={{
-                        color: "#595959",
-                        fontSize: 14,
-                        marginBottom: 6,
-                      }}
-                    >
-                      Bạn đang yêu cầu hủy đơn:
-                    </Paragraph>
-
-                    <div
-                      style={{
-                        background: "#fafafa",
-                        border: "1px solid #f0f0f0",
-                        borderRadius: 8,
-                        padding: "12px 16px",
-                        marginBottom: 20,
-                        textAlign: "left",
-                      }}
-                    >
-                      <div style={{ marginBottom: 6 }}>
-                        <Text type="secondary">Dịch vụ: </Text>
-                        <div style={{ marginTop: 2 }}>
-                          {[...mainServicesList, ...addonServicesList.map((n) => `+ ${n}`)].map((name, i) => (
-                            <div key={i}>
-                              <Text strong>{name}</Text>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                      <div style={{ marginBottom: 6 }}>
-                        <Text type="secondary">Ngày chụp: </Text>
-                        <Text strong>
-                          {booking?.start_time
-                            ? dayjs(booking.start_time).format("DD/MM/YYYY")
-                            : "—"}
-                        </Text>
-                      </div>
-                      <div>
-                        <Text type="secondary">Mã đơn: </Text>
-                        <Text code>#{id?.slice(-8).toUpperCase()}</Text>
-                      </div>
-                    </div>
-
-                    <Space style={{ width: "100%", justifyContent: "center" }}>
-                      <Button
-                        size="large"
-                        onClick={() => setCancelModalOpen(false)}
-                        disabled={cancelLoading}
-                        style={{ minWidth: 120 }}
-                      >
-                        Không, giữ đơn
-                      </Button>
-                      <Button
-                        danger
-                        type="primary"
-                        size="large"
-                        icon={<CloseCircleOutlined />}
-                        loading={cancelLoading}
-                        onClick={handleCancelBooking}
-                        style={{ minWidth: 140 }}
-                      >
-                        Xác nhận hủy
-                      </Button>
-                    </Space>
-                  </div>
-                </Modal>
+                {canCancelBooking && (
+                  <Button
+                    danger
+                    size="large"
+                    icon={<CloseCircleOutlined />}
+                    loading={cancelLoading}
+                    onClick={() => setCancelModalOpen(true)}
+                    style={{
+                      height: "46px",
+                      padding: "0 28px",
+                    }}
+                  >
+                    HỦY ĐƠN
+                  </Button>
+                )}
               </Space>
             </div>
           </div>
         )}
+
+        {displayOrderStatus === "REQUESTED" && (
+          <div
+            style={{
+              marginTop: 30,
+              background: "#FAF7F2",
+              padding: "20px",
+              borderRadius: "8px",
+              border: "1px solid #E8DED2",
+            }}
+          >
+            <Alert
+              type="info"
+              showIcon
+              message="Yêu cầu đặt lịch đang chờ Studio liên hệ xác nhận"
+              description="Cao Hiển Studio sẽ sớm liên hệ qua điện thoại/Zalo để tư vấn, chốt buổi chụp và gửi hợp đồng. Nếu đổi kế hoạch, bạn có thể hủy yêu cầu ngay bên dưới."
+              style={{ marginBottom: 16 }}
+            />
+            <div style={{ textAlign: "center" }}>
+              <Button
+                danger
+                size="large"
+                icon={<CloseCircleOutlined />}
+                loading={cancelLoading}
+                onClick={() => setCancelModalOpen(true)}
+                style={{ height: "42px", padding: "0 24px" }}
+              >
+                HỦY YÊU CẦU ĐẶT LỊCH
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {/* Modal xác nhận hủy đơn (dùng chung cho REQUESTED & WAITING_PAYMENT) */}
+        <Modal
+          open={canCancelBooking && cancelModalOpen}
+          onCancel={() => setCancelModalOpen(false)}
+          footer={null}
+          centered
+          width={440}
+          closable={!cancelLoading}
+          maskClosable={!cancelLoading}
+        >
+          <div style={{ textAlign: "center", padding: "8px 0 4px" }}>
+            <ExclamationCircleFilled
+              style={{
+                fontSize: 56,
+                color: "#ff4d4f",
+                marginBottom: 16,
+              }}
+            />
+
+            <div
+              style={{
+                fontSize: 18,
+                fontWeight: 700,
+                color: "#1a1a1a",
+                marginBottom: 10,
+              }}
+            >
+              Xác nhận hủy đơn đặt lịch?
+            </div>
+
+            <Paragraph
+              style={{
+                color: "#595959",
+                fontSize: 14,
+                marginBottom: 6,
+              }}
+            >
+              Bạn đang yêu cầu hủy đơn:
+            </Paragraph>
+
+            <div
+              style={{
+                background: "#fafafa",
+                border: "1px solid #f0f0f0",
+                borderRadius: 8,
+                padding: "12px 16px",
+                marginBottom: 20,
+                textAlign: "left",
+              }}
+            >
+              <div style={{ marginBottom: 6 }}>
+                <Text type="secondary">Dịch vụ: </Text>
+                <div style={{ marginTop: 2 }}>
+                  {[...mainServicesList, ...addonServicesList.map((n) => `+ ${n}`)].map((name, i) => (
+                    <div key={i}>
+                      <Text strong>{name}</Text>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div style={{ marginBottom: 6 }}>
+                <Text type="secondary">Ngày chụp: </Text>
+                <Text strong>
+                  {booking?.start_time
+                    ? dayjs(booking.start_time).format("DD/MM/YYYY")
+                    : "—"}
+                </Text>
+              </div>
+              <div>
+                <Text type="secondary">Mã đơn: </Text>
+                <Text code>{formatBookingCodeWithHash(booking || id)}</Text>
+              </div>
+            </div>
+
+            <Space style={{ width: "100%", justifyContent: "center" }}>
+              <Button
+                size="large"
+                onClick={() => setCancelModalOpen(false)}
+                disabled={cancelLoading}
+                style={{ minWidth: 120 }}
+              >
+                Không, giữ đơn
+              </Button>
+              <Button
+                danger
+                type="primary"
+                size="large"
+                icon={<CloseCircleOutlined />}
+                loading={cancelLoading}
+                onClick={handleCancelBooking}
+                style={{ minWidth: 140 }}
+              >
+                Xác nhận hủy
+              </Button>
+            </Space>
+          </div>
+        </Modal>
 
         {isPendingExpired && (
           <div
@@ -697,13 +746,26 @@ const BookingDetail = () => {
 
         <Divider />
 
-        <Space>
+        <Space wrap>
           <Button
             icon={<ArrowLeftOutlined />}
             onClick={() => navigate("/customer/my-bookings")}
           >
             Quay lại danh sách
           </Button>
+
+          {booking.contract_token && displayOrderStatus !== "CANCELED" && !canPay && (
+            <Button
+              icon={<FileTextOutlined />}
+              onClick={handleGoToContract}
+              style={{
+                borderColor: PRIMARY_COLOR,
+                color: "#8B7045",
+              }}
+            >
+              Xem / Tải hợp đồng PDF
+            </Button>
+          )}
 
           {(displayOrderStatus === "CANCELED" || displayOrderStatus === "COMPLETED") && (
             <Button

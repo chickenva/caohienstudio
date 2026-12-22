@@ -2,7 +2,7 @@
 const express = require("express");
 const router = express.Router();
 const authController = require("../controllers/authController");
-const { verifyToken, verifyAdmin } = require("../middleware/authMiddleware");
+const { verifyToken } = require("../middleware/authMiddleware");
 
 // ==========================================
 // 1. PUBLIC ROUTES (Không cần đăng nhập)
@@ -22,6 +22,7 @@ router.post("/reset-password", authController.resetPassword);
 router.get("/me", verifyToken, authController.getMe);
 router.post("/send-update-otp", verifyToken, authController.sendUpdateOtp);
 router.put("/update-profile", verifyToken, authController.updateProfile);
+router.put("/change-password", verifyToken, authController.changePassword);
 router.put(
   "/reset-password-profile",
   verifyToken,

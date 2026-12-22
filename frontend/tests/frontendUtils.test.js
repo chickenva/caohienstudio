@@ -5,6 +5,9 @@ import {
   normalizeBookingStatus,
   getStatusConfig,
   getBookingSchedulePhase,
+  formatBookingCode,
+  formatBookingCodeWithHash,
+  formatCustomerSessionLabel,
   ADMIN_STATUS_OPTIONS,
   CUSTOMER_STATUS_OPTIONS,
 } from "../src/utils/bookingStatus.js";
@@ -115,4 +118,51 @@ test("lunarSolar: quy đổi Dương lịch -> Âm lịch Việt Nam và nhận 
   // Ca lỗi: đầu vào không hợp lệ trả về null
   assert.equal(getLunarInfo(null), null);
   assert.equal(getLunarInfo(dayjs("invalid-date")), null);
+});
+
+test("bookingStatus: chuẩn hóa mã đơn 8 ký tự cuối thống nhất giữa User và Admin", () => {
+  const sampleId = "679a8f12c34b567890abcdef";
+  assert.equal(formatBookingCode(sampleId), "90ABCDEF");
+  assert.equal(formatBookingCodeWithHash(sampleId), "#90ABCDEF");
+  assert.equal(formatBookingCode({ _id: sampleId }), "90ABCDEF");
+  assert.equal(formatBookingCodeWithHash({ _id: sampleId, booking_code: "90abcdef" }), "#90ABCDEF");
+  assert.equal(formatBookingCode(""), "");
+  assert.equal(formatBookingCodeWithHash(undefined), "");
+});
+
+test("bookingStatus: formatCustomerSessionLabel đồng bộ giờ chụp hiển thị cho khách & không lộ giờ đi lại nội bộ", () => {
+  assert.equal(
+    formatCustomerSessionLabel({ shooting_session: null }),
+    "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ",
+  );
+  // 13:00 - 20:00 VN (đã cộng +3h đi lại trên Thời khóa biểu), tắt use_custom_time_on_contract -> hiện giờ buổi chuẩn
+  assert.equal(
+    formatCustomerSessionLabel({
+      shooting_session: "AFTERNOON",
+      start_time: "2027-04-10T06:00:00.000Z",
+      end_time: "2027-04-10T13:00:00.000Z",
+      use_custom_time_on_contract: false,
+    }),
+    "Buổi chiều (13:00 – 17:00)",
+  );
+  // Bật use_custom_time_on_contract -> hiện đúng giờ tùy chỉnh
+  assert.equal(
+    formatCustomerSessionLabel({
+      shooting_session: "MORNING",
+      start_time: "2027-04-10T00:30:00.000Z",
+      end_time: "2027-04-10T04:30:00.000Z",
+      use_custom_time_on_contract: true,
+    }),
+    "Buổi sáng (07:30 – 11:30)",
+  );
+  // Buổi CUSTOM -> luôn hiện khung giờ riêng
+  assert.equal(
+    formatCustomerSessionLabel({
+      shooting_session: "CUSTOM",
+      start_time: "2027-04-10T02:00:00.000Z",
+      end_time: "2027-04-10T05:30:00.000Z",
+      use_custom_time_on_contract: false,
+    }),
+    "Khung giờ riêng (09:00 – 12:30)",
+  );
 });

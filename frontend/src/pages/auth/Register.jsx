@@ -53,9 +53,10 @@ const Register = () => {
         otp: values.otp,
       });
 
-      // 2. Nếu OTP hợp lệ, tự động gọi tiếp API tạo user
+      // 2. Nếu OTP hợp lệ, tự động gọi tiếp API tạo user (kèm OTP để backend kiểm chứng bảo mật)
       await axios.post(`${API_URL}/auth/register`, {
         email,
+        otp: values.otp,
         fullName: values.fullName,
         phone: values.phone,
         password: values.password,

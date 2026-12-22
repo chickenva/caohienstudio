@@ -12,6 +12,7 @@ const path = require("path");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
 const { pathToFileURL } = require("url");
+const { formatBookingCode } = require("../utils/bookingCode");
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_TEMPLATE_PATH = path.join(__dirname, "..", "templates", "contract-template.xlsx");
@@ -99,7 +100,9 @@ const buildContractData = (booking, overrides = {}) => {
 
   const customer = booking.customer_id || {};
   const total = Number(booking.total_amount || 0);
-  const deposit = Number(booking.deposit_amount || Math.round(total * Number(booking.deposit_percent || 30) / 100));
+  const deposit = booking.deposit_amount !== undefined && booking.deposit_amount !== null
+    ? Number(booking.deposit_amount)
+    : Math.round(total * Number(booking.deposit_percent || 30) / 100);
   const packageItems = [...main, ...addons].map((service) => ({
     name: String(service.name || "Gói dịch vụ"),
     amount: Number(service.base_price || 0),
@@ -124,10 +127,15 @@ const buildContractData = (booking, overrides = {}) => {
   }
   const lineItems = [...visiblePackages, ...fixedItems];
 
+  const rawCustomerEmail = String(booking.customer_email || customer.email || "").trim();
+  const safeCustomerEmail = rawCustomerEmail.toLowerCase().endsWith("@caohienstudio.local")
+    ? ""
+    : rawCustomerEmail;
+
   const data = {
-    booking_code: String(booking._id).slice(-8).toUpperCase(),
+    booking_code: formatBookingCode(booking._id),
     customer_name: String(booking.customer_full_name || customer.full_name || "").trim(),
-    customer_email: String(booking.customer_email || customer.email || "").trim(),
+    customer_email: safeCustomerEmail,
     customer_phone: String(booking.customer_phone || customer.phone || "").trim(),
     location: String(booking.location || "").trim(),
     shoot_date: shootDate.format("DD/MM/YYYY"),
@@ -150,6 +158,9 @@ const buildContractData = (booking, overrides = {}) => {
         data[key] = String(value);
       }
     });
+    if (overrides.remaining_amount === undefined || overrides.remaining_amount === null || overrides.remaining_amount === "") {
+      data.remaining_amount = Math.max(0, Number(data.total_amount || 0) - Number(data.deposit_amount || 0));
+    }
   }
   if (!String(data.customer_name || "").trim()) throw makeError("Vui lòng bổ sung họ tên khách hàng trước khi tạo hợp đồng.");
   if (!String(data.customer_phone || "").trim()) throw makeError("Vui lòng bổ sung số điện thoại khách hàng trước khi tạo hợp đồng.");
@@ -572,4 +583,6 @@ module.exports = {
   validateTemplateBuffer,
   ensureLegacyTemplateType,
   resolveContractTemplateSelection,
+  buildContractData,
+  formatShootingSessionForContract,
 };

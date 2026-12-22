@@ -13,18 +13,21 @@ const mailService = require("../services/mailService");
  * Gọi hàm này một lần duy nhất khi server khởi động.
  */
 const setupCronJobs = () => {
-  // Job 1: 7:00 sáng mỗi ngày — gửi email nhắc nhở lịch chụp
+  // Job 1: 7:00 sáng mỗi ngày (giờ Việt Nam, Asia/Ho_Chi_Minh) — gửi email nhắc nhở lịch chụp
   cron.schedule("0 7 * * *", async () => {
-    console.log("[CRON] Bắt đầu chạy job gửi email nhắc nhở vào lúc 7:00 sáng...");
+    console.log("[CRON] Bắt đầu chạy job gửi email nhắc nhở vào lúc 7:00 sáng (VN)...");
     try {
-      const todayStart    = moment().startOf("day").toDate();
-      const todayEnd      = moment().endOf("day").toDate();
-      const tomorrowStart = moment().add(1, "days").startOf("day").toDate();
-      const tomorrowEnd   = moment().add(1, "days").endOf("day").toDate();
+      const nowVn         = moment().utcOffset(7);
+      const todayStart    = nowVn.clone().startOf("day").utc().toDate();
+      const todayEnd      = nowVn.clone().endOf("day").utc().toDate();
+      const tomorrowStart = nowVn.clone().add(1, "days").startOf("day").utc().toDate();
+      const tomorrowEnd   = nowVn.clone().add(1, "days").endOf("day").utc().toDate();
+
+      const activeStatuses = ["CONFIRMED", "IN_PROGRESS", "DEPOSITED"];
 
       // a. Nhắc khách hàng: lịch chụp là ngày mai
       const tomorrowBookings = await Booking.find({
-        status:     { $in: ["CONFIRMED", "IN_PROGRESS"] },
+        status:     { $in: activeStatuses },
         start_time: { $gte: tomorrowStart, $lte: tomorrowEnd },
       }).populate("customer_id");
 
@@ -40,7 +43,7 @@ const setupCronJobs = () => {
 
       // b. Nhắc Admin: lịch chụp là hôm nay
       const todayBookings = await Booking.find({
-        status:     { $in: ["CONFIRMED", "IN_PROGRESS"] },
+        status:     { $in: activeStatuses },
         start_time: { $gte: todayStart, $lte: todayEnd },
       });
 
@@ -53,7 +56,7 @@ const setupCronJobs = () => {
     } catch (error) {
       console.error("[CRON] Lỗi khi gửi email nhắc nhở:", error);
     }
-  });
+  }, { timezone: "Asia/Ho_Chi_Minh" });
 
   // Tiến độ buổi chụp (Sắp chụp / Đang diễn ra / Đã chụp) được tính tự động theo start_time & end_time,
   // không cần cron chuyển trạng thái trung gian.

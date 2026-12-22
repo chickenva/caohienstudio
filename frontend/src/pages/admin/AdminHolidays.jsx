@@ -58,6 +58,7 @@ const AdminHolidays = () => {
   const [submitting, setSubmitting] = useState(false);
   const [editingHoliday, setEditingHoliday] = useState(null);
   const [form] = Form.useForm();
+  const isClosedWatch = Form.useWatch("is_closed", form);
 
   const getHeaders = () => {
     const token = localStorage.getItem("token");
@@ -496,7 +497,7 @@ const AdminHolidays = () => {
                 <Switch
                   checkedChildren="Đóng cửa"
                   unCheckedChildren="Nhận lịch"
-                  style={{ backgroundColor: form.getFieldValue("is_closed") ? "#cf1322" : undefined }}
+                  style={{ backgroundColor: isClosedWatch ? "#cf1322" : undefined }}
                 />
               </Form.Item>
             </Col>

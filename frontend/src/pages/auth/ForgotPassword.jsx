@@ -54,9 +54,10 @@ const ForgotPassword = () => {
         otp: values.otp,
       });
 
-      // 2. Reset password
+      // 2. Reset password (kèm OTP để backend kiểm chứng bảo mật)
       await axios.post(`${API_URL}/auth/reset-password`, {
         email,
+        otp: values.otp,
         newPassword: values.newPassword,
       });
 

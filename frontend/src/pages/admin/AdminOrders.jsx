@@ -2,7 +2,7 @@
  * AdminOrders.jsx
  * Quản lý đơn đặt lịch: xem, cập nhật trạng thái, gửi hợp đồng, phân công thợ.
  */
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback } from "react";
 import {
   Table,
   Tag,
@@ -24,7 +24,6 @@ import {
   InputNumber,
   Tooltip,
   Spin,
-  AutoComplete,
   Segmented,
 } from "antd";
 import {
@@ -36,36 +35,25 @@ import {
   CheckSquareOutlined,
   SearchOutlined,
   FilterOutlined,
-  SendOutlined,
   EditOutlined,
   CopyOutlined,
-  PlayCircleOutlined,
   QrcodeOutlined,
-  CalendarOutlined,
-  PlusOutlined,
   BankOutlined,
   DollarOutlined,
   UploadOutlined,
-  EnvironmentOutlined,
-  CarOutlined,
-  LoadingOutlined,
-  InfoCircleOutlined,
-  UserOutlined,
-  PhoneOutlined,
-  MailOutlined,
-  UnorderedListOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import dayjs from "dayjs";
 import isSameOrAfter from "dayjs/plugin/isSameOrAfter";
 import isSameOrBefore from "dayjs/plugin/isSameOrBefore";
-import { getBandForDistance } from "../../utils/shootingLocations";
 import {
   ADMIN_STATUS_OPTIONS,
   getStatusConfig,
   normalizeBookingStatus,
   getBookingSchedulePhase,
+  formatBookingCode,
+  formatBookingCodeWithHash,
 } from "../../utils/bookingStatus";
 
 dayjs.extend(isSameOrAfter);
@@ -101,38 +89,6 @@ const getBookingAddons = (booking) => {
   });
 };
 
-// Only offer services configured as add-ons (plus legacy PRINT category items).
-// The evening and flycam add-ons remain conditional on compatible main packages.
-const getAddonServicesForMain = (services, mainServiceIds = []) => {
-  const selectedIds = new Set(mainServiceIds.map(String));
-  const selectedMains = services.filter((service) => selectedIds.has(String(service._id)));
-  const addons = services.filter((service) =>
-    !selectedIds.has(String(service._id)) && (service.allow_addon === true || service.category === "PRINT")
-  );
-
-  selectedMains.forEach((service) => {
-    const mainName = (service.name || "").toLocaleLowerCase("vi");
-    if (mainName.includes("chụp truyền thống") || mainName.includes("combo")) {
-      const eveningAddon = services.find((item) => (item.name || "").toLocaleLowerCase("vi").includes("gói lẻ lễ tối"));
-      if (eveningAddon && !addons.some((item) => String(item._id) === String(eveningAddon._id))) addons.push(eveningAddon);
-    }
-    if (mainName.includes("quay") || mainName.includes("combo")) {
-      const flycamAddon = services.find((item) => (item.name || "").toLocaleLowerCase("vi").includes("gói thêm flycam"));
-      if (flycamAddon && !addons.some((item) => String(item._id) === String(flycamAddon._id))) addons.push(flycamAddon);
-    }
-  });
-
-  const uniqueAddons = addons.filter((item, index, all) =>
-    all.findIndex((candidate) => String(candidate._id) === String(item._id)) === index
-  );
-  uniqueAddons.sort((a, b) => {
-    const aIsSpecial = ["gói lẻ lễ tối", "gói thêm flycam"].some((name) => (a.name || "").toLocaleLowerCase("vi").includes(name));
-    const bIsSpecial = ["gói lẻ lễ tối", "gói thêm flycam"].some((name) => (b.name || "").toLocaleLowerCase("vi").includes(name));
-    return aIsSpecial === bIsSpecial ? 0 : aIsSpecial ? -1 : 1;
-  });
-  return uniqueAddons;
-};
-
 const statusOptions = ADMIN_STATUS_OPTIONS;
 
 // Trang admin quản lý toàn bộ vòng đời đơn: yêu cầu, hợp đồng, thanh toán và hoàn thành.
@@ -151,10 +107,6 @@ export default function AdminOrders() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [loading, setLoading] = useState(false);
 
-  // Danh sách dịch vụ để hiển thị trong modal chỉnh đơn
-  const [servicesList, setServicesList] = useState([]);
-  const [servicesLoading, setServicesLoading] = useState(false);
-
   const [searchId, setSearchId] = useState(() => searchParams.get("customerName") || "");
   const [dateRange, setDateRange] = useState(null);
 
@@ -172,15 +124,6 @@ export default function AdminOrders() {
   const [completePaymentMethod, setCompletePaymentMethod] = useState("CASH");
   const [completePaymentNote, setCompletePaymentNote] = useState("");
 
-  // Modal dời lịch (đơn CONFIRMED)
-  const [rescheduleModalOpen, setRescheduleModalOpen] = useState(false);
-  const [rescheduleTarget, setRescheduleTarget] = useState(null);
-  const [rescheduling, setRescheduling] = useState(false);
-  const [rescheduleForm] = Form.useForm();
-  // Busy slots khi admin chọn ngày trong modal dời lịch
-  const [rescheduleBusySlots, setRescheduleBusySlots] = useState([]);
-  const [rescheduleBusyLoading, setRescheduleBusyLoading] = useState(false);
-
   // Modal xem lại QR/link hợp đồng
   const [contractViewModalOpen, setContractViewModalOpen] = useState(false);
   const [contractViewTarget, setContractViewTarget] = useState(null);
@@ -190,7 +133,6 @@ export default function AdminOrders() {
   // Modal Cài đặt QR Thanh toán Studio Mặc định
   const [studioQrModalOpen, setStudioQrModalOpen] = useState(false);
   const [studioQrUrl, setStudioQrUrl] = useState("");
-  const [studioQrInputUrl, setStudioQrInputUrl] = useState("");
   const [loadingStudioQr, setLoadingStudioQr] = useState(false);
   const [savingStudioQr, setSavingStudioQr] = useState(false);
 
@@ -202,15 +144,13 @@ export default function AdminOrders() {
   const [uploadingDepositBill, setUploadingDepositBill] = useState(false);
   const [depositForm] = Form.useForm();
 
-  useEffect(() => { fetchBookings(); }, [statusFilter]);
-
   // Lấy JWT admin để gọi API quản trị đơn.
   const getToken = () => localStorage.getItem("token");
+
   /**
    * Hàm gọi API lấy danh sách toàn bộ đơn hàng của hệ thống.
-   * Xử lý: Lọc theo filter (trạng thái, ngày), phân trang và gán vào state.
    */
-  const fetchBookings = async () => {
+  const fetchBookings = useCallback(async () => {
     setLoading(true);
     try {
       const res = await axios.get(
@@ -223,27 +163,9 @@ export default function AdminOrders() {
     } finally {
       setLoading(false);
     }
-  };
+  }, [statusFilter]);
 
-  // Lấy danh sách tất cả dịch vụ (chỉ gọi 1 lần)
-  // Tải danh sách dịch vụ để modal chỉnh đơn có thể chọn lại gói.
-  const fetchServices = useCallback(async () => {
-    if (servicesList.length > 0) return servicesList;
-    setServicesLoading(true);
-    try {
-      const res = await axios.get(`${API_URL}/services/admin/all`, {
-        headers: { Authorization: `Bearer ${getToken()}` },
-      });
-      const list = Array.isArray(res.data) ? res.data : (res.data?.services || res.data?.data || []);
-      setServicesList(list);
-      return list;
-    } catch (err) {
-      message.error("Không thể tải danh sách dịch vụ");
-      return [];
-    } finally {
-      setServicesLoading(false);
-    }
-  }, [servicesList.length]);
+  useEffect(() => { fetchBookings(); }, [fetchBookings]);
 
   // Render tag trạng thái đơn theo chuẩn 4+1, kèm badge tiến độ thực tế cho đơn CONFIRMED.
   const renderStatus = (status, record = null) => {
@@ -279,7 +201,6 @@ export default function AdminOrders() {
       const res = await axios.get(`${API_URL}/website/payment-qr`);
       const url = res.data.paymentQrUrl || "";
       setStudioQrUrl(url);
-      setStudioQrInputUrl(url);
     } catch (err) {
       console.error("Lỗi lấy QR studio:", err);
     } finally {
@@ -307,30 +228,7 @@ export default function AdminOrders() {
         { headers: { Authorization: `Bearer ${getToken()}` } }
       );
       setStudioQrUrl(imgUrl);
-      setStudioQrInputUrl(imgUrl);
       message.success("Cập nhật QR thanh toán mặc định của Studio thành công!");
-    } catch (err) {
-      message.error(err.response?.data?.message || "Lỗi lưu QR thanh toán Studio");
-    } finally {
-      setSavingStudioQr(false);
-    }
-  };
-
-  // Lưu URL ảnh QR Studio trực tiếp từ Input
-  const handleSaveStudioQrUrl = async (url) => {
-    if (!url) {
-      message.error("Vui lòng nhập hoặc dán URL hình ảnh QR!");
-      return;
-    }
-    setSavingStudioQr(true);
-    try {
-      await axios.post(
-        `${API_URL}/website/admin/payment-qr`,
-        { imageUrl: url },
-        { headers: { Authorization: `Bearer ${getToken()}` } }
-      );
-      setStudioQrUrl(url);
-      message.success("Lưu URL QR thanh toán Studio thành công!");
     } catch (err) {
       message.error(err.response?.data?.message || "Lỗi lưu QR thanh toán Studio");
     } finally {
@@ -370,43 +268,6 @@ export default function AdminOrders() {
       payment_note: "",
     });
     setDepositModalOpen(true);
-  };
-
-  // Lấy busy slots cho modal dời lịch (loại trừ chính đơn đang dời)
-  const fetchRescheduleBusySlots = async (date, booking) => {
-    if (!date || !booking) return;
-    setRescheduleBusyLoading(true);
-    try {
-      const dateStr = dayjs(date).format("YYYY-MM-DD");
-      const type = booking.shooting_type || "STUDIO";
-      const res = await axios.get(
-        `${API_URL}/bookings/studio-busy-slots?date=${dateStr}&type=${type}&excludeBookingId=${booking._id}`,
-        { headers: { Authorization: `Bearer ${getToken()}` } },
-      );
-      setRescheduleBusySlots(res.data || []);
-    } catch (err) {
-      console.error("Lỗi load busy slots:", err);
-      setRescheduleBusySlots([]);
-    } finally {
-      setRescheduleBusyLoading(false);
-    }
-  };
-
-  // Mở modal dời lịch cho đơn CONFIRMED.
-  const openRescheduleModal = (record) => {
-    setRescheduleTarget(record);
-    setRescheduleBusySlots([]);
-    rescheduleForm.setFieldsValue({
-      shoot_date: record.start_time ? dayjs(record.start_time) : null,
-      shooting_session: record.shooting_session || undefined,
-      location: record.location || (record.shooting_type === "STUDIO" ? "Cao Hiển Studio" : ""),
-      note: record.note || "",
-    });
-    setRescheduleModalOpen(true);
-    // Fetch busy slots cho ngày hiện tại của đơn
-    if (record.start_time) {
-      fetchRescheduleBusySlots(record.start_time, record);
-    }
   };
 
   // Mở modal xem lại QR/link hợp đồng.
@@ -513,42 +374,13 @@ export default function AdminOrders() {
     }
   };
 
-  // Lưu dời lịch đơn CONFIRMED — gọi API reschedule, reload và thông báo.
-  const handleSaveReschedule = async () => {
-    try {
-      const values = await rescheduleForm.validateFields();
-      setRescheduling(true);
-      const payload = {
-        shoot_date: values.shoot_date ? values.shoot_date.format("YYYY-MM-DD") : undefined,
-        shooting_session: values.shooting_session,
-        location: values.location,
-        note: values.note,
-      };
-      await axios.put(
-        `${API_URL}/bookings/${rescheduleTarget._id}/reschedule`,
-        payload,
-        { headers: { Authorization: `Bearer ${getToken()}` } },
-      );
-      message.success("Cập nhật lịch thành công, hợp đồng đã được tạo lại!");
-      setRescheduleModalOpen(false);
-      setRescheduleTarget(null);
-      rescheduleForm.resetFields();
-      fetchBookings();
-    } catch (err) {
-      if (err?.errorFields) return;
-      message.error(err.response?.data?.message || "Không thể cập nhật lịch");
-    } finally {
-      setRescheduling(false);
-    }
-  };
-
   const columns = [
     {
       title: "MÃ ĐƠN",
       dataIndex: "_id",
       key: "_id",
-      width: 100,
-      render: (id) => <Text code>#{id.slice(-6).toUpperCase()}</Text>,
+      width: 125,
+      render: (id, record) => <Text code style={{ fontWeight: 700 }}>{formatBookingCodeWithHash(record || id)}</Text>,
     },
     {
       title: "KHÁCH HÀNG",
@@ -667,20 +499,25 @@ export default function AdminOrders() {
     },
   ];
 
-  // Lọc danh sách đơn theo mã/tên khách/ngày chụp/trạng thái trên giao diện.
+  // Lọc danh sách đơn theo mã/tên/SĐT/email khách, ngày chụp và trạng thái trên giao diện.
   const filteredBookings = bookings.filter((b) => {
+    const keyword = searchId.trim().toLowerCase();
+    const codeKeyword = keyword.replace(/^#/, "");
+    const customer = getBookingCustomerInfo(b);
     const matchId =
-      !searchId ||
-      b._id.slice(-6).toUpperCase().includes(searchId.toUpperCase().trim()) ||
-      (b.customer_id?.full_name || b.customer_full_name || "").toLowerCase().includes(searchId.toLowerCase().trim());
+      !keyword ||
+      formatBookingCode(b).toLowerCase().includes(codeKeyword) ||
+      String(b._id || "").toLowerCase().includes(codeKeyword) ||
+      customer.full_name.toLowerCase().includes(keyword) ||
+      customer.phone.toLowerCase().includes(keyword) ||
+      customer.email.toLowerCase().includes(keyword);
     const matchDate =
       !dateRange || !dateRange[0] || !dateRange[1] ||
       (dayjs(b.start_time).isSameOrAfter(dateRange[0].startOf("day")) &&
         dayjs(b.start_time).isSameOrBefore(dateRange[1].endOf("day")));
     const matchStatus =
       statusFilter === "ALL" ||
-      (statusFilter === "WAITING_PAYMENT" && ["WAITING_PAYMENT", "CONTRACT_SENT"].includes(b.status)) ||
-      b.status === statusFilter;
+      normalizeBookingStatus(b.status) === statusFilter;
     return matchId && matchDate && matchStatus;
   });
 
@@ -770,7 +607,7 @@ export default function AdminOrders() {
         title={
           <span style={{ fontSize: 16, fontWeight: 700 }}>
             Chi tiết đơn
-            {selectedBooking && <Text code style={{ marginLeft: 8, fontSize: 13, fontWeight: 400 }}>#{selectedBooking._id.slice(-6).toUpperCase()}</Text>}
+            {selectedBooking && <Text code style={{ marginLeft: 8, fontSize: 13, fontWeight: 600 }}>{formatBookingCodeWithHash(selectedBooking)}</Text>}
           </span>
         }
         open={detailOpen}
@@ -848,7 +685,11 @@ export default function AdminOrders() {
       >
         {selectedBooking && (
           <Descriptions bordered column={1} size="small">
-            <Descriptions.Item label="Mã đơn">#{selectedBooking._id.slice(-6).toUpperCase()}</Descriptions.Item>
+            <Descriptions.Item label="Mã đơn">
+              <Text code copyable={{ text: formatBookingCodeWithHash(selectedBooking) }} style={{ fontWeight: 700 }}>
+                {formatBookingCodeWithHash(selectedBooking)}
+              </Text>
+            </Descriptions.Item>
             <Descriptions.Item label="Khách hàng">
               <div>
                 <strong>{getBookingCustomerInfo(selectedBooking).full_name}</strong>
@@ -983,7 +824,7 @@ export default function AdminOrders() {
           <div style={{ background: "#fafafa", border: "1px solid #f0f0f0", borderRadius: 8, padding: "12px 16px", marginBottom: 20, textAlign: "left" }}>
             <div style={{ marginBottom: 4 }}><Text type="secondary">Khách hàng: </Text><Text strong>{getBookingCustomerInfo(cancelTarget).full_name}</Text></div>
             <div style={{ marginBottom: 4 }}><Text type="secondary">Dịch vụ: </Text><Text strong>{cancelTarget?.service_id?.name}</Text></div>
-            <div><Text type="secondary">Mã đơn: </Text><Text code>#{cancelTarget?._id?.slice(-8).toUpperCase()}</Text></div>
+            <div><Text type="secondary">Mã đơn: </Text><Text code>{formatBookingCodeWithHash(cancelTarget)}</Text></div>
           </div>
           <Alert type="warning" showIcon message="Hành động này không thể hoàn tác." style={{ marginBottom: 20, textAlign: "left" }} />
           <Space>
@@ -1025,7 +866,7 @@ export default function AdminOrders() {
             </div>
             <div style={{ marginBottom: 4 }}>
               <Text type="secondary">Mã đơn: </Text>
-              <Text code>#{completeTarget?._id?.slice(-8).toUpperCase()}</Text>
+              <Text code>{formatBookingCodeWithHash(completeTarget)}</Text>
             </div>
             <Divider style={{ margin: "10px 0" }} />
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
@@ -1087,95 +928,13 @@ export default function AdminOrders() {
         </div>
       </Modal>
 
-      {/* ===== MODAL DỜI LỊCH (CONFIRMED) ===== */}
-      <Modal
-        title={
-          <span>
-            <CalendarOutlined style={{ color: "#d46b08", marginRight: 8 }} />
-            Dời lịch đơn{" "}
-            {rescheduleTarget && <Text code style={{ fontSize: 13 }}>#{rescheduleTarget._id?.slice(-6).toUpperCase()}</Text>}
-          </span>
-        }
-        open={rescheduleModalOpen}
-        onCancel={() => { if (!rescheduling) { setRescheduleModalOpen(false); setRescheduleTarget(null); rescheduleForm.resetFields(); } }}
-        closable={!rescheduling}
-        maskClosable={!rescheduling}
-        footer={[
-          <Button key="cancel" onClick={() => { setRescheduleModalOpen(false); setRescheduleTarget(null); rescheduleForm.resetFields(); }} disabled={rescheduling}>Hủy</Button>,
-          <Button key="save" type="primary" loading={rescheduling} onClick={handleSaveReschedule}
-            style={{ background: "#d46b08", borderColor: "#d46b08" }}>Lưu & Tạo lại HĐ</Button>,
-        ]}
-        width={560}
-      >
-        <Alert
-          type="warning"
-          showIcon
-          message="Chỉ cập nhật lịch/địa điểm. Dịch vụ, tiền, payment và trạng thái đơn KHÔNG thay đổi. File PDF hợp đồng sẽ được tạo lại."
-          style={{ marginBottom: 16 }}
-        />
-
-        {rescheduleTarget && (
-          <div style={{ background: "#fafafa", border: "1px solid #f0f0f0", borderRadius: 8, padding: "10px 14px", marginBottom: 16, fontSize: 13 }}>
-            <div><Text type="secondary">Khách hàng: </Text><Text strong>{getBookingCustomerInfo(rescheduleTarget).full_name}</Text></div>
-            <div><Text type="secondary">Dịch vụ: </Text><Text strong>{rescheduleTarget.service_id?.name}</Text></div>
-            <div><Text type="secondary">Hình thức: </Text><Text strong>{rescheduleTarget.shooting_type === "STUDIO" ? "Tại Studio" : "Ngoại cảnh"}</Text></div>
-            <div><Text type="secondary">Lịch cũ: </Text>
-              <Text strong style={{ color: "#cf1322" }}>
-                {rescheduleTarget.start_time ? dayjs(rescheduleTarget.start_time).format("DD/MM/YYYY") : "—"}
-                {rescheduleTarget.shooting_session === "MORNING" ? " (Sáng)" : rescheduleTarget.shooting_session === "AFTERNOON" ? " (Chiều)" : rescheduleTarget.shooting_session === "FULL_DAY" ? " (Cả ngày)" : " (Chưa chốt buổi/giờ)"}
-              </Text>
-            </div>
-          </div>
-        )}
-
-        <Form form={rescheduleForm} layout="vertical">
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item label="Ngày chụp mới" name="shoot_date" rules={[{ required: true, message: "Vui lòng chọn ngày chụp" }]}>
-                <DatePicker
-                  format="DD/MM/YYYY"
-                  style={{ width: "100%" }}
-                  size="large"
-                  disabledDate={(current) => current && current < dayjs().startOf("day")}
-                  onChange={(date) => {
-                    rescheduleForm.setFieldValue("shooting_session", undefined);
-                    fetchRescheduleBusySlots(date, rescheduleTarget);
-                  }}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item label="Buổi chụp mới" name="shooting_session" rules={[{ required: true, message: "Vui lòng chọn buổi" }]}>
-                <Select
-                  size="large"
-                  loading={rescheduleBusyLoading}
-                  options={[
-                    { value: "MORNING", label: "Sáng (08:00 - 12:00)", disabled: rescheduleBusySlots.some(b => ["MORNING", "FULL_DAY"].includes(b.shooting_session)) },
-                    { value: "AFTERNOON", label: "Chiều (13:00 - 17:00)", disabled: rescheduleBusySlots.some(b => ["AFTERNOON", "FULL_DAY"].includes(b.shooting_session)) },
-                    { value: "FULL_DAY", label: "Cả ngày (08:00 - 17:00)", disabled: rescheduleBusySlots.length > 0 },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Form.Item label="Địa điểm chụp mới" name="location" rules={[{ required: true, message: "Vui lòng nhập địa điểm chụp" }]}>
-            <Input placeholder="Nhập địa điểm chụp (Studio hoặc Ngoại cảnh)" size="large" />
-          </Form.Item>
-
-          <Form.Item label="Ghi chú / Lý do dời lịch" name="note">
-            <Input.TextArea rows={2} placeholder="Ghi lý do dời lịch để khách nắm thông tin" />
-          </Form.Item>
-        </Form>
-      </Modal>
-
       {/* ===== MODAL XEM LẠI QR/LINK HĐ ===== */}
       <Modal
         title={
           <span>
             <QrcodeOutlined style={{ color: "#08979c", marginRight: 8 }} />
             Xem hợp đồng{" "}
-            {contractViewTarget && <Text code style={{ fontSize: 13 }}>#{contractViewTarget._id?.slice(-6).toUpperCase()}</Text>}
+            {contractViewTarget && <Text code style={{ fontSize: 13 }}>{formatBookingCodeWithHash(contractViewTarget)}</Text>}
           </span>
         }
         open={contractViewModalOpen}
@@ -1241,7 +1000,7 @@ export default function AdminOrders() {
           <span>
             <BankOutlined style={{ color: "#096dd9", marginRight: 8 }} />
             Xác nhận đã nhận cọc{" "}
-            {depositTarget && <Text code style={{ fontSize: 13 }}>#{depositTarget._id?.slice(-6).toUpperCase()}</Text>}
+            {depositTarget && <Text code style={{ fontSize: 13 }}>{formatBookingCodeWithHash(depositTarget)}</Text>}
           </span>
         }
         open={depositModalOpen}

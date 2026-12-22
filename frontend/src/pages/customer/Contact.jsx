@@ -42,7 +42,6 @@ const Contact = () => {
   // Dịch vụ
   const [allServices, setAllServices] = useState([]);
   const [mainServices, setMainServices] = useState([]);
-  const [addonServices, setAddonServices] = useState([]);
   const selectedServiceIds = Form.useWatch("service_ids", form) || [];
   const selectedAddonIds = Form.useWatch("addon_ids", form) || [];
 
@@ -144,9 +143,6 @@ const Contact = () => {
         setAllServices(services);
         setMainServices(services.filter(s => s.category !== "PRINT" &&
           !["gói lẻ lễ tối", "gói thêm flycam"].some(k => (s.name || "").toLowerCase().includes(k))
-        ));
-        setAddonServices(services.filter(s => s.category === "PRINT" ||
-          ["gói lẻ lễ tối", "gói thêm flycam"].some(k => (s.name || "").toLowerCase().includes(k))
         ));
       } catch {
         // Không cần báo lỗi - form vẫn dùng được

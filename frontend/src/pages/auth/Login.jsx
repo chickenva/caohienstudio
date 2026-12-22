@@ -18,14 +18,13 @@ const Login = () => {
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
 
-  // Tự động điền email và mật khẩu nếu người dùng từng chọn "Nhớ mật khẩu"
+  // Tự động điền email đã ghi nhớ (không bao giờ lưu mật khẩu dạng plaintext trong localStorage)
   useEffect(() => {
+    localStorage.removeItem("rememberedPassword");
     const savedEmail = localStorage.getItem("rememberedEmail");
-    const savedPassword = localStorage.getItem("rememberedPassword");
-    if (savedEmail && savedPassword) {
+    if (savedEmail) {
       form.setFieldsValue({
         email: savedEmail,
-        password: savedPassword,
         remember: true,
       });
     }
@@ -45,13 +44,12 @@ const Login = () => {
 
       const user = res.data.user;
 
-      // Xử lý lưu / xóa mật khẩu ghi nhớ
+      // Chỉ ghi nhớ email, tuyệt đối không lưu mật khẩu vào localStorage
+      localStorage.removeItem("rememberedPassword");
       if (values.remember) {
         localStorage.setItem("rememberedEmail", values.email);
-        localStorage.setItem("rememberedPassword", values.password);
       } else {
         localStorage.removeItem("rememberedEmail");
-        localStorage.removeItem("rememberedPassword");
       }
 
       localStorage.setItem("token", res.data.token);
@@ -181,7 +179,7 @@ const Login = () => {
           >
             <Form.Item name="remember" valuePropName="checked" noStyle>
               <Checkbox style={{ fontSize: "12px", color: "#555" }}>
-                Nhớ mật khẩu
+                Ghi nhớ email
               </Checkbox>
             </Form.Item>
             <span

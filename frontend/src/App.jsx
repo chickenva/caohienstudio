@@ -22,7 +22,6 @@ import Services from "./pages/customer/Services";
 import Booking from "./pages/customer/Booking";
 import Contact from "./pages/customer/Contact";
 import RefundPolicy from "./pages/policies/RefundPolicy";
-import Contract from "./pages/policies/Contract";
 
 import GalleryDetail from "./pages/customer/GalleryDetail";
 import ServiceDetail from "./pages/customer/ServiceDetail";
@@ -90,7 +89,6 @@ function App() {
           <Route path="/promotions" element={<Navigate to="/" replace />} />
           <Route path="/uu-dai" element={<Navigate to="/" replace />} />
           <Route path="/refund-policy" element={<RefundPolicy />} />
-          <Route path="/contract" element={<Contract />} />
 
           <Route path="/customer/profile" element={<Profile />} />
           <Route path="/customer/my-bookings" element={<MyBookings />} />
@@ -101,15 +99,8 @@ function App() {
 
         {/* LUỒNG ADMIN */}
         <Route path="/admin" element={<AdminLayout />}>
+          <Route index element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="profile" element={<AdminProfile />} />
-
-          {/* <Route path="staff" element={<StaffList />} />
-          <Route path="staff/add" element={<AddStaff />} />
-          <Route
-            path="staff/edit/:id"
-            element={<div>Trang sửa nhân sự (Làm sau)</div>}
-          />
-          <Route path="orders/detail" element={<div>Chi tiết Đơn hàng</div>} /> */}
           <Route path="customers" element={<AdminCustomers />} />
           <Route path="dashboard" element={<AdminDashboard />} />
 

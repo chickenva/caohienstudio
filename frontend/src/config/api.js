@@ -1,7 +1,7 @@
 /**
  * api.js
- * Cấu hình URL gốc của backend API và Socket.IO.
- * Ưu tiên biến môi trường VITE_API_URL/VITE_SOCKET_URL.
+ * Cấu hình URL gốc của backend API.
+ * Ưu tiên biến môi trường VITE_API_URL.
  * Local dev fallback về localhost, production fallback về backend Render.
  */
 const sanitizeUrl = (rawUrl, defaultDev, defaultProd) => {
@@ -15,12 +15,5 @@ const sanitizeUrl = (rawUrl, defaultDev, defaultProd) => {
 export const API_URL = sanitizeUrl(
   import.meta.env.VITE_API_URL,
   "http://localhost:5000/api",
-  "https://caohienstudio-api.onrender.com/api"
+  "https://caohienstudio-api.onrender.com/api",
 );
-
-export const SOCKET_URL = sanitizeUrl(
-  import.meta.env.VITE_SOCKET_URL,
-  "http://localhost:5000",
-  "https://caohienstudio-api.onrender.com"
-);
-

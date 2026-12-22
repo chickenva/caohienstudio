@@ -4,11 +4,12 @@
  */
 import React, { useState, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Form, Radio, Button, message, Row, Col, Spin, Divider, Input, Modal } from "antd";
-import { LeftOutlined, CheckCircleFilled } from "@ant-design/icons";
+import { Form, Radio, Button, message, Row, Col, Spin, Divider, Input, Modal, Result } from "antd";
+import { ArrowLeftOutlined, CheckCircleFilled, InfoCircleOutlined, DashboardOutlined } from "@ant-design/icons";
 import axios from "axios";
 import dayjs from "dayjs";
 import "../../Home.css";
+import { formatBookingCode } from "../../utils/bookingStatus";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#BFA16A";
@@ -43,25 +44,57 @@ const BookingConfirm = () => {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [submittedBookingCode, setSubmittedBookingCode] = useState("");
   const [servicesInfo, setServicesInfo] = useState([]);
   const [addonsInfo, setAddonsInfo] = useState([]);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(
+    () => (location.state?.bookingData || readSessionJson("pendingBookingData"))?.note || "",
+  );
   const [otpSent, setOtpSent] = useState(false);
   const [otpLoading, setOtpLoading] = useState(false);
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpEmail, setOtpEmail] = useState("");
   const [submittedAsAccount, setSubmittedAsAccount] = useState(false);
-  const [currentUser] = useState(readStoredUser);
-  const [isAuthenticated] = useState(() => Boolean(localStorage.getItem("token")));
+  const [currentUser, setCurrentUser] = useState(readStoredUser);
+  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem("token")));
+  const isAdmin = currentUser?.role === "ADMIN";
+
+  // Đồng bộ ghi chú tức thì vào sessionStorage để không bị mất khi quay lại chỉnh sửa, đăng nhập hoặc tải lại trang.
+  const handleNoteChange = (nextNote) => {
+    setNote(nextNote);
+    const savedData = readSessionJson("pendingBookingData") || bookingData;
+    if (savedData) {
+      sessionStorage.setItem("pendingBookingData", JSON.stringify({ ...savedData, note: nextNote }));
+    }
+    const savedDraft = readSessionJson("pendingBookingDraft");
+    if (savedDraft) {
+      sessionStorage.setItem(
+        "pendingBookingDraft",
+        JSON.stringify({
+          ...savedDraft,
+          formValues: { ...(savedDraft.formValues || {}), note: nextNote },
+        }),
+      );
+    }
+  };
 
   useEffect(() => {
     if (location.state?.bookingData) {
-      setBookingData(location.state.bookingData);
-      sessionStorage.setItem("pendingBookingData", JSON.stringify(location.state.bookingData));
+      const savedSessionNote = readSessionJson("pendingBookingData")?.note;
+      const incomingData = {
+        ...location.state.bookingData,
+        note: location.state.bookingData.note ?? savedSessionNote ?? "",
+      };
+      setBookingData(incomingData);
+      sessionStorage.setItem("pendingBookingData", JSON.stringify(incomingData));
     }
   }, [location.state]);
 
   useEffect(() => {
+    if (isAdmin) {
+      setLoading(false);
+      return;
+    }
     if (!bookingData) {
       navigate("/booking");
       return;
@@ -102,6 +135,8 @@ const BookingConfirm = () => {
             addons.push(res.data);
           }
           setAddonsInfo(addons);
+        } else {
+          setAddonsInfo([]);
         }
       } catch (err) {
         console.error("Lỗi tải thông tin dịch vụ:", err);
@@ -112,7 +147,29 @@ const BookingConfirm = () => {
     };
 
     fetchDetails();
-  }, [bookingData, contactForm, currentUser, isAuthenticated, navigate]);
+  }, [bookingData, contactForm, currentUser, isAuthenticated, isAdmin, navigate]);
+
+  if (isAdmin) {
+    return (
+      <div style={{ maxWidth: 600, margin: "80px auto", padding: "0 20px" }}>
+        <Result
+          status="info"
+          title="Tài khoản quản trị viên"
+          subTitle="Quản trị viên không đặt lịch qua luồng khách hàng. Vui lòng sử dụng chức năng Tạo đơn đặt hộ trong trang quản trị."
+          extra={
+            <Button
+              type="primary"
+              icon={<DashboardOutlined />}
+              onClick={() => navigate("/admin/orders/create")}
+              style={{ background: "#2f2f2f", border: "none" }}
+            >
+              Đi đến Tạo đơn đặt hộ
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
 
   if (!bookingData) {
     return null;
@@ -130,7 +187,7 @@ const BookingConfirm = () => {
 
       const submitPayload = {
         ...bookingData,
-        note: note || bookingData.note || "",
+        note: String(note || "").trim(),
       };
 
       if (contactMode === "guest") {
@@ -145,7 +202,9 @@ const BookingConfirm = () => {
       const requestConfig = contactMode === "account" && token
         ? { headers: { Authorization: `Bearer ${token}` } }
         : {};
-      await axios.post(`${API_URL}/bookings/request`, submitPayload, requestConfig);
+      const res = await axios.post(`${API_URL}/bookings/request`, submitPayload, requestConfig);
+      const createdCode = res.data?.booking_code || formatBookingCode(res.data?.booking_id);
+      setSubmittedBookingCode(createdCode);
       setSubmittedAsAccount(contactMode === "account" && Boolean(token));
       sessionStorage.removeItem("pendingBookingData");
       sessionStorage.removeItem("pendingBookingDraft");
@@ -156,9 +215,16 @@ const BookingConfirm = () => {
     } catch (err) {
       if (err?.errorFields) return;
       console.error("Booking request error:", err);
-      if (err.response?.status === 409) {
+      if (err.response?.status === 401) {
+        localStorage.removeItem("token");
+        localStorage.removeItem("user");
+        setIsAuthenticated(false);
+        setCurrentUser(null);
+        setContactMode("guest");
+        message.warning("Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại hoặc tiếp tục không cần tài khoản.");
+      } else if (err.response?.status === 409) {
         if (err.response.data?.code === "TRAVEL_ESTIMATE_CHANGED" && err.response.data.travel_estimate) {
-          const refreshedBookingData = { ...bookingData, travel_estimate: err.response.data.travel_estimate };
+          const refreshedBookingData = { ...bookingData, note, travel_estimate: err.response.data.travel_estimate };
           setBookingData(refreshedBookingData);
           sessionStorage.setItem("pendingBookingData", JSON.stringify(refreshedBookingData));
           message.info(err.response.data.message || "Phụ thu đã được cập nhật. Vui lòng kiểm tra lại trước khi gửi.");
@@ -258,9 +324,50 @@ const BookingConfirm = () => {
                 <CheckCircleFilled style={{ fontSize: 38, color: PRIMARY_COLOR }} />
               </div>
 
-              <h1 className="font-serif-luxury" style={{ fontSize: 30, color: "#2F2F2F", margin: 0 }}>
-                Yêu Cầu Đặt Lịch Đã Được Gửi Thành Công
+              <span style={{ color: PRIMARY_COLOR, letterSpacing: "3px", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", display: "block", marginBottom: 10 }}>
+                BOOKING SUBMITTED
+              </span>
+              <h1
+                className="font-serif-luxury"
+                style={{
+                  fontSize: "clamp(24px, 3.2vw, 32px)",
+                  fontWeight: 400,
+                  lineHeight: 1.25,
+                  letterSpacing: "-0.3px",
+                  color: "#1F1F1F",
+                  margin: "0 0 14px 0",
+                }}
+              >
+                Gửi Yêu Cầu{" "}
+                <span className="text-gold" style={{ fontStyle: "italic", fontWeight: 400 }}>
+                  Thành Công
+                </span>
               </h1>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, margin: "0 auto 16px" }}>
+                <div style={{ width: 36, height: 1, background: PRIMARY_COLOR }} />
+                <div style={{ width: 6, height: 6, background: PRIMARY_COLOR, transform: "rotate(45deg)" }} />
+                <div style={{ width: 36, height: 1, background: PRIMARY_COLOR }} />
+              </div>
+              {submittedBookingCode && (
+                <div style={{ marginTop: 14 }}>
+                  <span
+                    style={{
+                      display: "inline-block",
+                      background: "rgba(191, 161, 106, 0.12)",
+                      border: "1px solid rgba(191, 161, 106, 0.45)",
+                      color: "#8c6d2c",
+                      fontFamily: "monospace",
+                      fontWeight: 700,
+                      fontSize: 15,
+                      letterSpacing: 1,
+                      padding: "6px 16px",
+                      borderRadius: 6,
+                    }}
+                  >
+                    Mã đơn của bạn: #{submittedBookingCode}
+                  </span>
+                </div>
+              )}
             </div>
 
             <p style={{ color: "#555", fontSize: 14.5, textAlign: "center", lineHeight: 1.8, marginBottom: 36 }}>
@@ -326,21 +433,54 @@ const BookingConfirm = () => {
     <div className="home-page-container" style={{ minHeight: "100vh", padding: "100px 0 60px", background: "#FAF7F2" }}>
       <div style={{ maxWidth: 800, margin: "0 auto", padding: "0 24px" }}>
 
-        <Button
-          type="text"
-          icon={<LeftOutlined />}
+        <button
+          type="button"
           onClick={() => navigate(-1)}
-          style={{ marginBottom: 20, color: "#555" }}
+          className="btn-premium-outline"
+          style={{
+            marginBottom: 24,
+            height: 42,
+            padding: "0 20px",
+            fontSize: 12,
+            fontWeight: 500,
+            letterSpacing: "1.4px",
+            borderRadius: 8,
+            background: "rgba(255, 255, 255, 0.78)",
+            borderColor: "#E2D5C3",
+            textTransform: "uppercase",
+          }}
         >
-          Quay lại sửa thông tin
-        </Button>
+          <ArrowLeftOutlined />
+          <span>Quay lại chỉnh sửa</span>
+        </button>
 
         <div className="glass-panel" style={{ padding: 40, borderRadius: 12 }}>
           <div style={{ textAlign: "center", marginBottom: 32 }}>
-            <h1 className="font-serif-luxury" style={{ fontSize: 28, color: "#2F2F2F", margin: 0 }}>
-              Xác nhận Yêu cầu Đặt lịch
+            <span style={{ color: PRIMARY_COLOR, letterSpacing: "3px", fontSize: "11px", fontWeight: 600, textTransform: "uppercase", display: "block", marginBottom: 12 }}>
+              BOOKING CONFIRMATION
+            </span>
+            <h1
+              className="font-serif-luxury"
+              style={{
+                fontSize: "clamp(26px, 3.5vw, 36px)",
+                fontWeight: 400,
+                lineHeight: 1.25,
+                letterSpacing: "-0.3px",
+                color: "#1F1F1F",
+                margin: "0 0 14px 0",
+              }}
+            >
+              Xác nhận{" "}
+              <span className="text-gold" style={{ fontStyle: "italic", fontWeight: 400 }}>
+                Yêu Cầu Đặt Lịch
+              </span>
             </h1>
-            <p style={{ color: "#666", fontSize: 14, lineHeight: 1.8, maxWidth: 640, margin: "10px auto 0" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, margin: "0 auto 16px" }}>
+              <div style={{ width: 40, height: 1, background: PRIMARY_COLOR }} />
+              <div style={{ width: 6, height: 6, background: PRIMARY_COLOR, transform: "rotate(45deg)" }} />
+              <div style={{ width: 40, height: 1, background: PRIMARY_COLOR }} />
+            </div>
+            <p style={{ color: "#666", fontSize: 14.5, lineHeight: 1.8, maxWidth: 600, margin: "0 auto", fontWeight: 300 }}>
               Vui lòng kiểm tra kỹ các thông tin chi tiết dưới đây. Nhân viên sẽ liên hệ trực tiếp để tư vấn và hỗ trợ xác nhận lịch hẹn sớm nhất.
             </p>
           </div>
@@ -376,12 +516,6 @@ const BookingConfirm = () => {
                     Studio sẽ liên hệ để tư vấn và chốt buổi, giờ chụp sau khi nhận yêu cầu.
                   </div>
                 </div>
-                {bookingData.note && (
-                  <div>
-                    <div style={{ fontSize: 11, color: "#888", textTransform: "uppercase", letterSpacing: 1, marginBottom: 4 }}>Ghi chú</div>
-                    <div style={{ fontSize: 14, color: "#555", fontStyle: "italic" }}>"{bookingData.note}"</div>
-                  </div>
-                )}
               </div>
             </Col>
 
@@ -446,9 +580,29 @@ const BookingConfirm = () => {
                 rows={3}
                 placeholder="Bạn có yêu cầu đặc biệt nào cho buổi chụp không?"
                 value={note}
-                onChange={(e) => setNote(e.target.value)}
+                onChange={(e) => handleNoteChange(e.target.value)}
                 style={{ borderRadius: 8, width: "100%" }}
               />
+              <div
+                style={{
+                  marginTop: 14,
+                  padding: "12px 16px",
+                  borderRadius: 8,
+                  background: "rgba(191, 161, 106, 0.08)",
+                  border: "1px solid rgba(191, 161, 106, 0.35)",
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 10,
+                  color: "#5C4B2C",
+                  fontSize: 13.5,
+                  lineHeight: 1.65,
+                }}
+              >
+                <InfoCircleOutlined style={{ color: PRIMARY_COLOR, fontSize: 16, marginTop: 3, flexShrink: 0 }} />
+                <div>
+                  <strong>Lưu ý:</strong> Đây chỉ là bước <strong>gửi yêu cầu đặt lịch</strong>, chưa phải đơn hàng chính thức và chưa phát sinh thanh toán. Sau khi nhận yêu cầu, Cao Hiển Studio sẽ liên hệ tư vấn, chốt lịch chụp và gửi hợp đồng trước khi bạn đặt cọc.
+                </div>
+              </div>
             </Col>
           </Row>
 

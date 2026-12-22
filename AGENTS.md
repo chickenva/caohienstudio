@@ -21,8 +21,8 @@ The user asked that Word files created or edited for them follow the course-proj
 ## 2. Tổng Quan Dự Án & Bối Cảnh Nghiệp Vụ
 
 Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến Tre** và hoạt động khắp các tỉnh Đồng bằng Sông Cửu Long (Tây Nam Bộ) và TP.HCM. Hệ thống bao gồm hai cổng chính trong kiến trúc monorepo:
-1. **Khách hàng (Customer Portal):** Giới thiệu dịch vụ cưới hỏi (truyền thống, phóng sự cưới, lễ gia tiên, nhóm họ, lạy công cô), chụp ngoại cảnh, tiệc cưới; đặt lịch trực tuyến có định tuyến phụ thu di chuyển tự động; tra cứu hợp đồng điện tử trực tuyến bằng mã QR; xem danh mục thiết bị máy ảnh cho thuê; tư vấn AI Chatbot (Gemini) và kênh Zalo.
-2. **Quản trị (Admin & Super Admin Portal):** Quản lý toàn diện vòng đời đơn đặt lịch; phân công thợ chụp nội bộ hoặc freelancer; duyệt cọc thủ công (tiền mặt / chuyển khoản); quản lý template hợp đồng DOCX/XLSX động, biên tập và xuất hợp đồng PDF tự động có mã QR tra cứu; quản lý thư viện ảnh đồng bộ Google Drive & Cloudinary; quản lý thiết bị cho thuê; thiết lập ngày nghỉ studio; quản lý tài khoản và chế độ bảo trì hệ thống (SiteLock).
+1. **Khách hàng (Customer Portal):** Giới thiệu dịch vụ cưới hỏi (truyền thống, phóng sự cưới, lễ gia tiên, nhóm họ, lạy công cô), chụp ngoại cảnh, tiệc cưới; đặt lịch trực tuyến có định tuyến phụ thu di chuyển tự động OSRM và đồng bộ mềm lịch trống của Studio; tra cứu hợp đồng điện tử trực tuyến bằng mã QR; tư vấn AI Chatbot (Gemini) và form liên hệ OTP.
+2. **Quản trị (Admin & Super Admin Portal):** Quản lý toàn diện vòng đời đơn đặt lịch; điều phối lịch chụp bằng Thời khóa biểu 7 ngày; phân công thợ chụp nội bộ hoặc freelancer; duyệt cọc thủ công (tiền mặt / chuyển khoản); quản lý nhiều template hợp đồng DOCX/XLSX động, biên tập và xuất hợp đồng PDF tự động có mã QR tra cứu; quản lý thư viện ảnh đồng bộ Google Drive & Cloudinary; thiết lập ngày nghỉ studio; quản lý tài khoản và chế độ bảo trì hệ thống (SiteLock).
 
 ---
 
@@ -137,18 +137,28 @@ Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến 
   * Loại bỏ các nút trùng lặp không cần thiết ("Tạo đơn đặt hộ", "Xem Thời khóa biểu" trên `AdminOrders.jsx`).
   * Chuẩn hóa hiển thị danh sách gói chụp (gói chính & gói đi kèm) hiển thị theo từng dòng riêng biệt, rõ ràng trên cả bảng đơn admin và trang chi tiết đơn của khách hàng.
 
+#### Đợt rà soát chốt chức năng (Final Pre-Report Code & Logic Audit)
+* **Đồng bộ & Sửa lỗi nghiêm trọng Frontend ↔ Backend:**
+  * Khắc phục lỗi lệch tên trường `public-schedule` trên `Booking.jsx` (`start_time_label`/`end_time_label`/`shooting_type`), giúp hiển thị chính xác 3 ca trống/bận và thanh timeline cho khách.
+  * Khắc phục luồng đổi email/đổi mật khẩu tại `Profile.jsx` (`/auth/verify-otp` + gửi kèm `otp`) và xây dựng endpoint `PUT /api/auth/change-password` + hỗ trợ Super Admin tại `GET /api/auth/me` cho `AdminProfile.jsx`.
+  * Vá bảo mật xác thực OTP bắt buộc ở backend cho `POST /api/auth/register` (kèm tự liên kết đơn đặt vãng lai cũ theo email) và `POST /api/auth/reset-password`; bỏ lưu mật khẩu plaintext trong `localStorage` tại `Login.jsx`; escape HTML chống XSS trong `AIChatWidget.jsx`; gỡ PII khỏi API công khai `getStudioBusySlots`.
+  * Bổ sung kiểm tra ngày nghỉ đóng cửa (`Holiday.is_closed`) ở backend `createBookingRequest`; sửa lỗi ghi đè phụ thu di chuyển cho đơn `STUDIO` trong `updateBookingInfo`; cho phép khách hủy đơn `REQUESTED` tại `BookingDetail.jsx`; thêm `GET /api/galleries/admin/:id` để Admin chỉnh sửa album đang ẩn.
+  * Chuẩn hóa toàn bộ múi giờ UTC+7 (`Asia/Ho_Chi_Minh`) trong `mailService.js` và `cronJobs.js`.
+* **Dọn sạch mã thừa & Mở rộng kiểm thử:**
+  * Xóa các file không còn sử dụng (`backend/config/db.js`, `driveRoutes.js`/`driveController.js`, 2 script seed cũ, 12 file/component chết và asset mẫu Vite ở frontend), xử lý sạch toàn bộ cảnh báo ESLint backend (0 errors, 0 warnings) và `no-unused-vars` frontend (0).
+  * Bổ sung 9 unit test bảo mật, nghiệp vụ & chuẩn hóa mã đơn (`backend/tests/authAndBookingAudit.test.js`) và đồng bộ mã đơn 8 ký tự `#XXXXXXXX` giữa Khách hàng, Quản trị, Email và Hợp đồng PDF (`backend/utils/bookingCode.js` & `frontend/src/utils/bookingStatus.js`), nâng tổng số test lên **38/38 backend + 5/5 frontend**, đồng bộ đầy đủ tài liệu tổng hợp tại `README.md`.
+
 ---
 
 ### 🚀 Giai đoạn 2: Hoàn thiện tính năng Studio & Mở rộng hệ thống
 
 1. **Phân quyền Super Admin & Chế độ Bảo trì (SiteLock):**
-   * Phân cấp người dùng: `customer` < `admin` < `super_admin`.
+   * Phân cấp người dùng: `CUSTOMER` < `ADMIN` < `SUPER_ADMIN` (cấu hình từ `.env`).
    * Super Admin có quyền quản trị danh sách Admin (tạo mới, cấp quyền, xóa tài khoản).
-   * Chế độ `SiteLock` cho phép Super Admin tạm khóa website để bảo trì, hiển thị trang `MaintenancePage` giao diện sang trọng, chỉ cho phép admin đăng nhập.
+   * Chế độ `SiteLock` cho phép Super Admin tạm khóa website để bảo trì, hiển thị trang `MaintenancePage` giao diện sang trọng, chỉ cho phép Super Admin đăng nhập.
    * Thiết kế trang 404 Luxury (`NotFound.jsx`).
-2. **Dịch vụ Thuê Thiết Bị / Máy Ảnh (Camera Rental):**
-   * Model `CameraRental.js` và controller quản trị thiết bị, máy ảnh, ống kính.
-   * Giao diện khách hàng `/camera-rental` hiển thị thông số, giá thuê theo ngày, tình trạng sẵn sàng.
+2. **Phạm vi loại trừ (Đã gỡ bỏ Camera Rental):**
+   * Chức năng cho thuê máy ảnh/thiết bị không thuộc phạm vi cốt lõi của Cao Hiển Studio nên đã được gỡ bỏ hoàn toàn khỏi hệ thống và xác nhận rõ trong prompt AI Chatbot.
 3. **Quản lý Banner quảng cáo & Hình ảnh Website:**
    * Quản lý banner ưu đãi tại trang chủ (`AdminBanners.jsx`).
    * Quản lý hình ảnh động cho trang Home, About, Gallery (`AdminWebsiteImages.jsx`).
@@ -174,31 +184,33 @@ Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến 
 ## 4. Kiến Trúc Kỹ Thuật (Architecture & Tech Stack)
 
 ### 4.1 Frontend Stack
-* **Cốt lõi:** React 19 (Vite), React Router v7.
+* **Cốt lõi:** React 19 (Vite 8), React Router v7.
 * **Giao diện:** Ant Design (v6), Vanilla CSS với hệ màu Studio (Gold `#BFA16A`, Kem `#FAF7F2`, Nền tối `#1A1A1A`).
 * **Không sử dụng:** TailwindCSS (tránh xung đột css và giữ nguyên bản sắc thiết kế antd).
-* **Quản lý state & API:** Axios instance có interceptor JWT token; Socket.io-client đồng bộ realtime.
-* **Tiện ích:** Dayjs (xử lý ngày/lịch âm), dnd-kit (sắp xếp thứ tự ảnh), Recharts (biểu đồ doanh thu admin).
+* **Giao tiếp API & Tiện ích:** Axios với Bearer JWT, Dayjs + `lunarSolar.js` (xử lý ngày/lịch âm), `@dnd-kit` (sắp xếp thứ tự ảnh/dịch vụ/banner).
 * **Các trang quản trị chính:**
-  * `AdminOrders.jsx`: Quản lý danh sách đơn, lọc theo trạng thái, chốt cọc và phân công thợ.
+  * `AdminDashboard.jsx`: Tổng quan doanh thu và số liệu vận hành.
+  * `AdminTimetable.jsx`: Thời khóa biểu 7 ngày điều phối lịch chụp.
+  * `AdminOrders.jsx`: Quản lý danh sách đơn, lọc theo trạng thái, chốt cọc và cài đặt QR thanh toán Studio.
   * `AdminOrderDetail.jsx`: Trang hợp nhất chi tiết đơn hàng & biên tập hợp đồng (chỉnh sửa thông số, xem trước PDF thời gian thực và sinh link/QR hợp đồng).
+  * `CreateOrder.jsx`: Tạo đơn đặt hộ & xem trước hợp đồng PDF nháp.
   * `AdminContractTemplates.jsx`: Quản lý danh sách mẫu hợp đồng DOCX/XLSX, tải file, thêm/sửa trong modal và xóa mẫu chưa được đơn hàng sử dụng.
-  * `AdminGalleries.jsx`, `AdminBanners.jsx`, `AdminCameraRentals.jsx`, `AdminHolidays.jsx`, `AdminWebsiteImages.jsx`, `AdminUsers.jsx`.
+  * `AdminGalleries.jsx`, `AdminServices.jsx`, `AdminCategories.jsx`, `AdminBanners.jsx`, `AdminHolidays.jsx`, `AdminWebsiteImages.jsx`, `AdminCustomers.jsx`, `AdminAccountsList.jsx`, `AdminProfile.jsx`.
 
 ### 4.2 Backend Stack
 * **Runtime & Framework:** Node.js 22 (CommonJS), Express.js v5.
-* **Cơ sở dữ liệu:** MongoDB với Mongoose v9.
-* **Cơ chế xác thực:** JWT lưu trữ tại header `Authorization: Bearer <token>`, mật khẩu mã hóa bcrypt/bcryptjs.
+* **Cơ sở dữ liệu:** MongoDB với Mongoose v9 (13 collections/models).
+* **Cơ chế xác thực:** JWT lưu trữ tại header `Authorization: Bearer <token>`, mật khẩu mã hóa `bcryptjs`.
 * **Xử lý tài liệu & Template:** `docxtemplater`, `pizzip`, `exceljs`, LibreOffice (Headless CLI converter), `qrcode`.
 * **Cấu trúc thư mục:**
-  * `controllers/`: Chứa toàn bộ business logic (`bookingController`, `contractTemplateController`, `authController`, `cameraController`, `holidayController`, `serviceController`, `bannerController`, `uploadController`...).
-  * `models/`: Schema Mongoose (`Booking`, `ContractTemplate`, `User`, `Service`, `CameraRental`, `Holiday`, `Banner`, `SiteLock`, `Payment`...).
-  * `routes/`: Express routers phân tách rõ ràng theo domain (`bookingRoutes`, `websiteRoutes`, `authRoutes`, `serviceRoutes`...).
-  * `services/`: Encapsulation cho Google Drive (`googleDriveService.js`), Mailer (Resend REST API `emailSender.js` & `mailService.js`), Hợp đồng template (`contractTemplateService.js`), AI Gemini.
-  * `utils/`: `qrCode.js` (tạo mã QR link tra cứu hợp đồng), `travelPricing.js` (tính cự ly và phụ thu OSRM).
+  * `controllers/`: Chứa toàn bộ business logic (14 controllers: `aiChat`, `auth`, `banner`, `booking`, `category`, `contact`, `contractTemplate`, `dashboard`, `gallery`, `holiday`, `service`, `upload`, `user`, `website`).
+  * `models/`: 13 Schema Mongoose (`Banner`, `Booking`, `Category`, `Contact`, `ContractTemplate`, `Holiday`, `OTP`, `Payment`, `PublicGallery`, `Service`, `SiteLock`, `User`, `WebsiteImage`).
+  * `routes/`: 13 Express routers phân tách rõ ràng theo domain.
+  * `services/`: Encapsulation cho Google Drive (`googleDriveService.js`), Mailer (Resend REST API `emailSender.js` & `mailService.js`), Hợp đồng template (`contractTemplateService.js`).
+  * `utils/`: `bookingCode.js` (chuẩn hóa mã đơn `#XXXXXXXX` 8 ký tự), `qrCode.js` (tạo mã QR link tra cứu hợp đồng), `travelPricing.js` (tính cự ly và phụ thu OSRM).
   * `templates/`: Chứa file template hợp đồng mặc định fallback (`contract-template.xlsx`).
-  * `middleware/`: Auth middleware (`verifyToken`, `isAdmin`, `isSuperAdmin`), Multer upload.
-  * `jobs/`: `cronJobs.js` thực hiện các tác vụ định kỳ (nhắc lịch chụp).
+  * `middleware/`: Auth middleware (`verifyToken`, `optionalAuth`, `verifyAdmin`).
+  * `jobs/`: `cronJobs.js` thực hiện tác vụ định kỳ 07:00 sáng theo giờ Việt Nam (`Asia/Ho_Chi_Minh`).
 * **Môi trường & Container:**
   * `Dockerfile`: Chạy trên nền Debian Bookworm Slim, cài đặt sẵn LibreOffice và font tiếng Việt phục vụ Render production.
   * `LIBREOFFICE_PATH`: Biến môi trường trỏ đến file thực thi `soffice.exe` trên máy local Windows.

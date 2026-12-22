@@ -82,7 +82,7 @@ exports.searchCustomersForAdmin = async (req, res) => {
       });
     }
 
-    const searchText = keyword.trim();
+    const searchText = keyword.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     const customers = await User.find({
       role: "CUSTOMER",
@@ -139,11 +139,14 @@ exports.createAccount = async (req, res) => {
   try {
     const { email, password, full_name, phone, is_active = true } = req.body;
 
-    if (!email || !password || !full_name) {
+    const normalizedEmail = String(email || "").trim().toLowerCase();
+    const normalizedName = String(full_name || "").trim();
+
+    if (!normalizedEmail || !password || !normalizedName) {
       return res.status(400).json({ message: "Vui lòng nhập email, mật khẩu và họ tên" });
     }
 
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findOne({ email: normalizedEmail });
     if (existingUser) {
       return res.status(400).json({ message: "Email này đã tồn tại" });
     }
@@ -151,10 +154,10 @@ exports.createAccount = async (req, res) => {
     const password_hash = await bcrypt.hash(password, 10);
 
     const account = await User.create({
-      email,
+      email: normalizedEmail,
       password_hash,
-      full_name,
-      phone,
+      full_name: normalizedName,
+      phone: phone ? String(phone).trim() : "",
       role: "ADMIN",
       is_active,
     });
@@ -189,6 +192,15 @@ exports.toggleAccountActive = async (req, res) => {
 
     if (!account) {
       return res.status(404).json({ message: "Không tìm thấy tài khoản" });
+    }
+
+    const SUPER_ADMIN_EMAIL = String(process.env.SUPER_ADMIN_EMAIL || process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+    if (SUPER_ADMIN_EMAIL && String(account.email || "").toLowerCase() === SUPER_ADMIN_EMAIL) {
+      return res.status(403).json({ message: "Không thể khóa tài khoản Super Admin" });
+    }
+
+    if (req.user?.id && String(account._id) === String(req.user.id)) {
+      return res.status(400).json({ message: "Không thể tự khóa tài khoản đang đăng nhập" });
     }
 
     account.is_active = !account.is_active;

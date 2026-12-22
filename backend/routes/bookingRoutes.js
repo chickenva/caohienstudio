@@ -52,11 +52,7 @@ router.get(
 router.post("/:id/cancel", verifyToken, bookingController.cancelMyBooking);
 
 // Admin xem lại QR/link hợp đồng của đơn đã có contract_token
-// Phải đặt TRƯỚC route /:id của customer để Express không nhầm route
 router.get("/:id/contract-info", verifyAdmin, bookingController.getContractInfo);
-
-// Khách xem chi tiết đơn của mình
-router.get("/:id", verifyToken, bookingController.getBookingDetail);
 
 // ==========================================
 // ADMIN ROUTES
@@ -131,5 +127,8 @@ router.put("/:id/staff", verifyAdmin, bookingController.updateBookingStaff);
 // Chỉ cập nhật: shoot_date, shooting_session, location, note, contract_note
 // Regenerate PDF hợp đồng; trạng thái đơn vẫn CONFIRMED
 router.put("/:id/reschedule", verifyAdmin, bookingController.rescheduleBooking);
+
+// Khách xem chi tiết đơn của mình (đặt cuối cùng để tránh bắt nhầm route tĩnh /admin/*)
+router.get("/:id", verifyToken, bookingController.getBookingDetail);
 
 module.exports = router;

@@ -21,7 +21,7 @@ import {
 } from "@ant-design/icons";
 import axios from "axios";
 import "../../Home.css";
-import { getStatusConfig, normalizeBookingStatus } from "../../utils/bookingStatus";
+import { getStatusConfig, normalizeBookingStatus, formatBookingCode } from "../../utils/bookingStatus";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#BFA16A";
@@ -100,11 +100,22 @@ const ContractReview = () => {
   if (!booking) return null;
 
   const totalAmount = booking.total_amount || 0;
-  const depositAmount = booking.deposit_amount || Math.round(totalAmount * (booking.deposit_percent || 30) / 100);
+  const depositAmount =
+    booking.deposit_amount !== undefined && booking.deposit_amount !== null
+      ? Number(booking.deposit_amount)
+      : Math.round((totalAmount * (booking.deposit_percent || 30)) / 100);
   const isAlreadyConfirmed = ["CONFIRMED", "COMPLETED"].includes(normalizeBookingStatus(booking.status));
   const currentStatus = getStatusConfig(booking.status);
-  const bookingCode = String(booking._id).slice(-8).toUpperCase();
+  const bookingCode = formatBookingCode(booking);
   const qrImageSrc = paymentQrUrl || PAYMENT_QR_URL;
+  const storedUser = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("user") || "null");
+    } catch {
+      return null;
+    }
+  })();
+  const isLoggedIn = Boolean(localStorage.getItem("token"));
 
   return (
     <div style={{ minHeight: "100vh", background: "#FAF7F2", padding: "80px 0 60px" }}>
@@ -258,10 +269,22 @@ const ContractReview = () => {
                 <Button
                   type="primary"
                   size="large"
-                  onClick={() => navigate("/customer/my-bookings")}
+                  onClick={() =>
+                    navigate(
+                      isLoggedIn && storedUser?.role === "ADMIN"
+                        ? "/admin/orders"
+                        : isLoggedIn
+                          ? "/customer/my-bookings"
+                          : "/"
+                    )
+                  }
                   style={{ background: "#2F2F2F", borderColor: "#2F2F2F", borderRadius: 8 }}
                 >
-                  Xem đơn hàng của tôi
+                  {isLoggedIn && storedUser?.role === "ADMIN"
+                    ? "Về quản lý đơn đặt lịch"
+                    : isLoggedIn
+                      ? "Xem đơn hàng của tôi"
+                      : "Về trang chủ"}
                 </Button>
               </div>
             ) : (

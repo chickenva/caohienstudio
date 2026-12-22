@@ -15,9 +15,6 @@ const serviceSchema = new mongoose.Schema(
     // Giá gốc (đơn vị VND)
     base_price: { type: Number, required: true },
 
-    // Nhãn thời lượng tự do (ví dụ: "1 buổi", "1 ngày", "Cả ngày + đêm")
-
-
     // Ảnh thumbnail hiển thị trên trang danh sách/trang chủ
     thumbnail: { type: String },
 

@@ -3,7 +3,8 @@
  * Trang hồ sơ cá nhân khách hàng: xem/sửa thông tin và đổi mật khẩu.
  * Định dạng đồng bộ với trang Tài khoản Admin (Banner thông tin phía trên, 2 form nằm ngang).
  */
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Card,
   Form,
@@ -32,6 +33,7 @@ const { Title } = Typography;
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 
 const Profile = () => {
+  const navigate = useNavigate();
   const [formInfo] = Form.useForm();
   const [formPass] = Form.useForm();
 
@@ -58,14 +60,15 @@ const Profile = () => {
   const passRegex =
     /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>.]).{8,16}$/;
 
-  useEffect(() => {
-    fetchUserData();
-  }, []);
+  const fetchUserData = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      navigate("/login", { replace: true, state: { returnTo: "/customer/profile" } });
+      return;
+    }
 
-  const fetchUserData = async () => {
     setFetching(true);
     try {
-      const token = localStorage.getItem("token");
       const res = await axios.get(`${API_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -80,19 +83,29 @@ const Profile = () => {
       formInfo.setFieldsValue(userData);
       setOriginalData(userData);
 
-      const normalizedUser = {
-        ...user,
-        ...currentUser,
-        full_name: userData.fullName,
-      };
-      setUser(normalizedUser);
-      localStorage.setItem("user", JSON.stringify(normalizedUser));
+      setUser((prev) => {
+        const normalizedUser = {
+          ...prev,
+          ...currentUser,
+          full_name: userData.fullName,
+        };
+        localStorage.setItem("user", JSON.stringify(normalizedUser));
+        return normalizedUser;
+      });
     } catch (err) {
+      if (err.response?.status === 401) {
+        navigate("/login", { replace: true, state: { returnTo: "/customer/profile" } });
+        return;
+      }
       message.error("Không thể tải thông tin tài khoản");
     } finally {
       setFetching(false);
     }
-  };
+  }, [formInfo, navigate]);
+
+  useEffect(() => {
+    fetchUserData();
+  }, [fetchUserData]);
 
   const handleRequestOtp = (values, type) => {
     if (type === "INFO") {
@@ -186,17 +199,19 @@ const Profile = () => {
       const token = localStorage.getItem("token");
       const emailCurrent = originalData.email;
       const otpCode = typeof formValues === "object" ? formValues.otp : formValues;
+      const targetEmail = pendingData.type === "INFO"
+        ? (pendingData.email || emailCurrent)
+        : emailCurrent;
 
       await axios.post(
-        `${API_URL}/auth/verify-update-otp`,
-        { email: pendingData.email || emailCurrent, otp: otpCode },
-        { headers: { Authorization: `Bearer ${token}` } },
+        `${API_URL}/auth/verify-otp`,
+        { email: targetEmail, otp: otpCode },
       );
 
       if (pendingData.type === "INFO") {
         const res = await axios.put(
           `${API_URL}/auth/update-profile`,
-          pendingData,
+          { ...pendingData, otp: otpCode },
           { headers: { Authorization: `Bearer ${token}` } },
         );
 
@@ -222,7 +237,7 @@ const Profile = () => {
       } else {
         await axios.put(
           `${API_URL}/auth/reset-password-profile`,
-          { email: emailCurrent, newPassword: pendingData.newPassword },
+          { email: emailCurrent, newPassword: pendingData.newPassword, otp: otpCode },
           { headers: { Authorization: `Bearer ${token}` } },
         );
         message.success("Đổi mật khẩu thành công!");
@@ -231,7 +246,7 @@ const Profile = () => {
       }
       setIsOtpModalVisible(false);
     } catch (err) {
-      message.error("Mã OTP không chính xác!");
+      message.error(err.response?.data?.message || "Mã OTP không chính xác hoặc đã hết hạn!");
     } finally {
       setLoading(false);
     }

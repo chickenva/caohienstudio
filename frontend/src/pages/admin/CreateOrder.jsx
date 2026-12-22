@@ -66,7 +66,7 @@ import {
   getReferenceTravelEstimate,
 } from "../../utils/shootingLocations";
 import { getLunarInfo } from "../../utils/lunarSolar";
-import { getStatusConfig } from "../../utils/bookingStatus";
+import { getStatusConfig, formatBookingCode, formatBookingCodeWithHash } from "../../utils/bookingStatus";
 import "./AdminOrderDetail.css";
 
 const { Title, Text } = Typography;
@@ -205,6 +205,7 @@ const OrdersCreate = () => {
   const depositAmount = Number(Form.useWatch("deposit_amount", form) || 0);
   const paidAmount = Number(Form.useWatch("paid_amount", form) || 0);
   const orderStatus = Form.useWatch("status", form) || "REQUESTED";
+  const orderNoteValue = Form.useWatch("note", form);
 
   const isStudio = shootingType === "STUDIO";
 
@@ -945,7 +946,7 @@ const OrdersCreate = () => {
       if (isConfirmed && redirectAfter !== "timetable" && res.data?.contract_link) {
         setConfirmedResult({
           bookingId: createdId,
-          orderCode: String(createdId || "").slice(-6).toUpperCase(),
+          orderCode: formatBookingCode(createdId),
           contractLink: res.data.contract_link,
           qrCode: res.data.qr_code,
           pdfUrl: res.data.pdf_url,
@@ -971,10 +972,9 @@ const OrdersCreate = () => {
       }
     } catch (err) {
       if (err.response?.data?.code === "HAS_PENDING_BOOKING") {
+        const pendingCode = formatBookingCodeWithHash(err.response.data.booking_code || err.response.data.booking_id);
         message.error(
-          `Khách hàng đang có đơn chưa hoàn thành (mã: #${err.response.data.booking_id
-            ?.slice(-6)
-            .toUpperCase()}). Vui lòng xử lý đơn đó trước.`
+          `Khách hàng đang có đơn chưa hoàn thành (mã: ${pendingCode}). Vui lòng xử lý đơn đó trước.`
         );
       } else if (err.response?.status === 409) {
         message.error(err.response?.data?.message || "Studio/Ekip đã có lịch trong buổi này");
@@ -2257,7 +2257,32 @@ const OrdersCreate = () => {
                 </Col>
                 <Col xs={24} md={12}>
                   <Form.Item
-                    label="Ghi chú / Điều khoản bổ sung hiển thị trên Hợp đồng"
+                    label={
+                      <Space size={8} wrap>
+                        <span>Ghi chú / Điều khoản bổ sung hiển thị trên Hợp đồng</span>
+                        {String(orderNoteValue || "").trim() && (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: "auto", fontSize: 12, color: "#BFA16A", fontWeight: 600 }}
+                            onClick={() => {
+                              const currentContractNote = String(form.getFieldValue("contract_note") || "").trim();
+                              const trimmedOrderNote = String(orderNoteValue || "").trim();
+                              const nextValue = currentContractNote
+                                ? (currentContractNote.includes(trimmedOrderNote)
+                                  ? currentContractNote
+                                  : `${currentContractNote}\n${trimmedOrderNote}`)
+                                : trimmedOrderNote;
+                              form.setFieldsValue({ contract_note: nextValue });
+                              if (previewUrl) setPreviewStale(true);
+                              message.success("Đã chép ghi chú đơn sang điều khoản hợp đồng!");
+                            }}
+                          >
+                            Chép từ ghi chú đơn
+                          </Button>
+                        )}
+                      </Space>
+                    }
                     name="contract_note"
                   >
                     <TextArea

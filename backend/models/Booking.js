@@ -52,11 +52,6 @@ const bookingSchema = new mongoose.Schema(
       },
     ],
 
-    // Tài nguyên thiết bị sử dụng (chưa triển khai đầy đủ)
-    resource_ids: [
-      { type: mongoose.Schema.Types.ObjectId, ref: "Resource" },
-    ],
-
     // ==========================================
     // LỊCH CHỤP THEO BUỔI
     // ==========================================

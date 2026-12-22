@@ -117,7 +117,9 @@ const GalleryForm = () => {
     setInitialLoading(true);
 
     try {
-      const res = await axios.get(`${API_URL}/galleries/${id}`);
+      const res = await axios.get(`${API_URL}/galleries/admin/${id}`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
       const gallery = res.data.gallery;
 
       form.setFieldsValue({

@@ -54,7 +54,7 @@ import dayjs from "dayjs";
 import isoWeek from "dayjs/plugin/isoWeek";
 import { useNavigate } from "react-router-dom";
 import { getLunarInfo } from "../../utils/lunarSolar";
-import { getStatusConfig, getBookingSchedulePhase } from "../../utils/bookingStatus";
+import { getStatusConfig, getBookingSchedulePhase, formatBookingCode } from "../../utils/bookingStatus";
 
 dayjs.extend(isoWeek);
 
@@ -135,16 +135,6 @@ const parseMinutes = (hhmm) => {
   if (!hhmm || typeof hhmm !== "string") return 0;
   const [h, m] = hhmm.split(":").map(Number);
   return (h || 0) * 60 + (m || 0);
-};
-
-const formatDurationText = (startStr, endStr) => {
-  const diff = parseMinutes(endStr) - parseMinutes(startStr);
-  if (diff <= 0) return "";
-  const hours = Math.floor(diff / 60);
-  const mins = diff % 60;
-  if (hours > 0 && mins > 0) return `${hours}h${mins}p`;
-  if (hours > 0) return `${hours} giờ`;
-  return `${mins} phút`;
 };
 
 const DATE_FMT = "YYYY-MM-DD";
@@ -1056,7 +1046,7 @@ export default function StudioTimetable({
             <ClockCircleOutlined style={{ color: "#BFA16A" }} />
             <span>
               Tùy chỉnh Thời gian trên Thời khóa biểu — Đơn #
-              {editingBooking ? String(editingBooking._id).slice(-6).toUpperCase() : ""}
+              {editingBooking ? formatBookingCode(editingBooking) : ""}
             </span>
           </Space>
         }
@@ -1102,6 +1092,12 @@ export default function StudioTimetable({
                   </Tag>
                 )}
               </div>
+              {editingBooking.note && (
+                <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px dashed #E8DED2", fontSize: 12.5, color: "#555" }}>
+                  <strong>Ghi chú khách hàng / đơn:</strong>{" "}
+                  <span style={{ fontStyle: "italic" }}>"{editingBooking.note}"</span>
+                </div>
+              )}
             </div>
 
             {/* Thanh công cụ cộng nhanh thời gian đi lại cho đơn Ngoại cảnh */}
@@ -1224,7 +1220,7 @@ export default function StudioTimetable({
                     <ul style={{ margin: "4px 0 0 18px", padding: 0, fontSize: 12 }}>
                       {modalLiveOverlaps.map((o) => (
                         <li key={o._id}>
-                          Đơn <strong>#{String(o._id).slice(-6).toUpperCase()}</strong> (
+                          Đơn <strong>#{formatBookingCode(o)}</strong> (
                           {o.customer_full_name || o.customer_id?.full_name}) —{" "}
                           <strong>
                             {o.start_time_str} – {o.end_time_str}

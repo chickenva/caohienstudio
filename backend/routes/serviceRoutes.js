@@ -2,7 +2,7 @@
 const express = require("express");
 const router = express.Router();
 const serviceController = require("../controllers/serviceController");
-const { verifyToken, verifyAdmin } = require("../middleware/authMiddleware");
+const { verifyAdmin } = require("../middleware/authMiddleware");
 
 // ==========================================
 // ADMIN ROUTES

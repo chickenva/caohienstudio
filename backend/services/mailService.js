@@ -7,6 +7,20 @@
 const moment     = require("moment");
 
 const { sendMail } = require("./emailSender");
+const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
+const { formatShootingSessionForContract } = require("./contractTemplateService");
+
+// Định dạng ngày/giờ chuẩn giờ Việt Nam (UTC+7), tránh lệch 7 tiếng trên server Render (UTC).
+const formatVnDate = (value, format = "DD/MM/YYYY") =>
+  value ? moment(value).utcOffset(7).format(format) : "—";
+
+const formatMainServicesList = (booking) => {
+  const mainList = Array.isArray(booking?.original_service_ids) && booking.original_service_ids.length > 0
+    ? booking.original_service_ids.map((s) => s?.name).filter(Boolean)
+    : (booking?.service_id?.name ? [booking.service_id.name] : []);
+  if (mainList.length === 0) return "- Gói dịch vụ";
+  return mainList.map((name) => `- ${name}`).join("<br/>");
+};
 
 // Định dạng tiền VND trong nội dung email.
 const formatCurrency = (amount) => {
@@ -73,7 +87,7 @@ exports.sendBookingSuccessEmail = async (booking, customer) => {
     if (!customer?.email) return;
 
     const formatList = (strList) => strList.map(item => `- ${item}`).join("<br/>");
-    const mainServiceName = booking.service_id?.name ? `- ${booking.service_id.name}` : "- Gói dịch vụ";
+    const mainServiceName = formatMainServicesList(booking);
     const addonNames = booking.extra_service_ids && booking.extra_service_ids.length > 0
       ? formatList(booking.extra_service_ids.map(s => s.name))
       : "Không có";
@@ -84,16 +98,17 @@ exports.sendBookingSuccessEmail = async (booking, customer) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch</h3>
       ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
         { label: "Gói dịch vụ chính", value: mainServiceName },
         { label: "Gói đi kèm", value: addonNames },
-        { label: "Ngày chụp", value: moment(booking.start_time).format("DD/MM/YYYY") },
-        { label: "Thời gian chụp", value: `${moment(booking.start_time).format("HH:mm")} - ${moment(booking.end_time).format("HH:mm")}` },
+        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
+        { label: "Thời gian chụp", value: formatShootingSessionForContract(booking, booking.shooting_session) },
         { label: "Địa điểm", value: booking.location },
         ...(booking.shooting_type === "OUTDOOR" ? [
           { label: "Khoảng cách một chiều", value: booking.travel_distance_km != null ? `${booking.travel_distance_km} km` : "Studio xác nhận" },
           { label: "Phụ thu di chuyển", value: booking.travel_surcharge_status === "QUOTE_REQUIRED" ? "Studio xác nhận" : formatCurrency(booking.travel_surcharge_amount || 0) },
         ] : []),
+        ...(booking.note ? [{ label: "Ghi chú", value: booking.note }] : []),
         { label: "Tổng tiền", value: formatCurrency(booking.total_amount) },
         { label: "Trạng thái", value: `<span style="color: #BFA16A; font-weight: bold;">${getStatusText(booking.status)}</span>` }
       ])}
@@ -107,7 +122,7 @@ exports.sendBookingSuccessEmail = async (booking, customer) => {
 
     const mailOptions = {
       to: customer.email,
-      subject: `[Cao Hien Studio] Xác nhận đặt lịch chụp ảnh thành công (Mã đơn: #${booking._id.toString().slice(-8).toUpperCase()})`,
+      subject: `[Cao Hien Studio] Xác nhận đặt lịch chụp ảnh thành công (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Xác Nhận Đặt Lịch Thành Công", content),
     };
 
@@ -136,7 +151,7 @@ exports.sendBookingSuccessToAdminEmail = async (booking, customer) => {
     };
 
     const formatList = (strList) => strList.map(item => `- ${item}`).join("<br/>");
-    const mainServiceName = booking.service_id?.name ? `- ${booking.service_id.name}` : "- Gói dịch vụ";
+    const mainServiceName = formatMainServicesList(booking);
     const addonNames = booking.extra_service_ids && booking.extra_service_ids.length > 0
       ? formatList(booking.extra_service_ids.map(s => s.name))
       : "Không có";
@@ -146,17 +161,18 @@ exports.sendBookingSuccessToAdminEmail = async (booking, customer) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Thông Tin Đơn Đặt Lịch</h3>
       ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
         { label: "Khách hàng", value: `${customerInfo.full_name || "Khách hàng"} <br/> <a href="tel:${customerInfo.phone}" style="color: #222; text-decoration: none;">${customerInfo.phone || ""}</a> | <a href="mailto:${customerInfo.email}" style="color: #BFA16A; text-decoration: none;">${customerInfo.email || ""}</a>` },
         { label: "Gói dịch vụ chính", value: mainServiceName },
         { label: "Gói đi kèm", value: addonNames },
-        { label: "Ngày chụp", value: moment(booking.start_time).format("DD/MM/YYYY") },
-        { label: "Thời gian chụp", value: booking.shooting_session ? `${moment(booking.start_time).format("HH:mm")} - ${moment(booking.end_time).format("HH:mm")}` : "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ" },
+        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
+        { label: "Thời gian chụp", value: formatShootingSessionForContract(booking, booking.shooting_session) },
         { label: "Địa điểm", value: booking.location },
         ...(booking.shooting_type === "OUTDOOR" ? [
           { label: "Khoảng cách một chiều", value: booking.travel_distance_km != null ? `${booking.travel_distance_km} km` : "Studio xác nhận" },
           { label: "Phụ thu di chuyển", value: booking.travel_surcharge_status === "QUOTE_REQUIRED" ? "Studio xác nhận" : formatCurrency(booking.travel_surcharge_amount || 0) },
         ] : []),
+        ...(booking.note ? [{ label: "Ghi chú khách hàng", value: booking.note }] : []),
         { label: "Tổng tiền", value: formatCurrency(booking.total_amount) },
         { label: "Trạng thái", value: `<span style="color: #BFA16A; font-weight: bold;">${getStatusText(booking.status)}</span>` }
       ])}
@@ -164,7 +180,7 @@ exports.sendBookingSuccessToAdminEmail = async (booking, customer) => {
 
     const mailOptions = {
       to: adminEmail,
-      subject: `[Cao Hien Studio - Admin] Đơn đặt lịch chụp ảnh mới (Mã đơn: #${booking._id.toString().slice(-8).toUpperCase()})`,
+      subject: `[Cao Hien Studio - Admin] Đơn đặt lịch chụp ảnh mới (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Có Đơn Đặt Lịch Mới", content),
     };
 
@@ -190,7 +206,7 @@ exports.sendContractEmail = async (booking, customer, data) => {
     const { contractLink, pdfUrl } = data;
 
     // Nội dung chuyển khoản gợi ý
-    const bookingCode = booking._id.toString().slice(-8).toUpperCase();
+    const bookingCode = formatBookingCode(booking._id);
     const customerPhone = customer.phone || "";
     const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
     const depositAmount = booking.deposit_amount || 0;
@@ -209,9 +225,9 @@ exports.sendContractEmail = async (booking, customer, data) => {
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Đơn Đặt Lịch</h3>
       ${renderTable([
         { label: "Mã đơn", value: `#${bookingCode}` },
-        { label: "Ngày chụp", value: moment(booking.start_time).format("DD/MM/YYYY") },
-        { label: "Thời gian", value: `${moment(booking.start_time).format("HH:mm")} - ${moment(booking.end_time).format("HH:mm")}` },
-        { label: "'Địa điểm", value: booking.location },
+        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
+        { label: "Thời gian", value: formatShootingSessionForContract(booking, booking.shooting_session) },
+        { label: "Địa điểm", value: booking.location },
         { label: "Tổng tiền", value: formatCurrency(booking.total_amount) },
         { label: "Tiền cọc cần TT", value: formatCurrency(booking.deposit_amount) },
       ])}
@@ -255,7 +271,7 @@ exports.sendDepositConfirmedEmail = async (booking, customer, data) => {
     if (!customer?.email) return;
 
     const { contractLink, pdfUrl, payment_method, confirmedAmount } = data;
-    const bookingCode = booking._id.toString().slice(-8).toUpperCase();
+    const bookingCode = formatBookingCode(booking._id);
     const methodLabel = payment_method === "CASH" ? "Tiền mặt" : "Chuyển khoản";
 
     const content = `
@@ -266,21 +282,21 @@ exports.sendDepositConfirmedEmail = async (booking, customer, data) => {
 
       <div style="background-color: #f6ffed; border: 1px solid #b7eb8f; border-radius: 8px; padding: 20px; margin: 20px 0; text-align: center;">
         <span style="font-size: 14px; color: #888; text-transform: uppercase; letter-spacing: 1px;">Trạng thái đơn</span>
-        <h3 style="color: #52c41a; margin: 10px 0 0 0; font-size: 22px;">CỖNG ĐẶT LỊCH - ĐÃ XÁC NHẬN</h3>
+        <h3 style="color: #52c41a; margin: 10px 0 0 0; font-size: 22px;">ĐẶT LỊCH THÀNH CÔNG - ĐÃ XÁC NHẬN</h3>
       </div>
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Thông Tin Thanh Toán</h3>
       ${renderTable([
         { label: "Phương thức", value: methodLabel },
         { label: "Số tiền cọc", value: `<strong style="color:#BFA16A;font-size:16px;">${formatCurrency(confirmedAmount)}</strong>` },
-        { label: "Ngày ghi nhận", value: moment().format("DD/MM/YYYY HH:mm") },
+        { label: "Ngày ghi nhận", value: moment().utcOffset(7).format("DD/MM/YYYY HH:mm") },
       ])}
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
         { label: "Mã đơn", value: `#${bookingCode}` },
-        { label: "Ngày chụp", value: moment(booking.start_time).format("DD/MM/YYYY") },
-        { label: "Thời gian", value: `${moment(booking.start_time).format("HH:mm")} - ${moment(booking.end_time).format("HH:mm")}` },
+        { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
+        { label: "Thời gian", value: formatShootingSessionForContract(booking, booking.shooting_session) },
         { label: "Địa điểm", value: booking.location },
         { label: "Tổng hợp đồng", value: formatCurrency(booking.total_amount) },
       ])}
@@ -362,8 +378,8 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
-        { label: "Ngày giờ chụp", value: moment(booking.start_time).format("DD/MM/YYYY HH:mm") },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
+        { label: "Ngày giờ chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY HH:mm") },
         { label: "Địa điểm", value: booking.location }
       ])}
 
@@ -372,7 +388,7 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
 
     const mailOptions = {
       to: customer.email,
-      subject: `[Cao Hien Studio] Thông báo cập nhật trạng thái đơn hàng (Mã đơn: #${booking._id.toString().slice(-8).toUpperCase()})`,
+      subject: `[Cao Hien Studio] Thông báo cập nhật trạng thái đơn hàng (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Cập Nhật Trạng Thái", content),
     };
 
@@ -405,8 +421,8 @@ exports.sendReminderToCustomerEmail = async (booking, customer) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
-        { label: "Thời gian", value: moment(booking.start_time).format("HH:mm DD/MM/YYYY") },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
+        { label: "Thời gian", value: formatVnDate(booking.start_time, "HH:mm DD/MM/YYYY") },
         { label: "Địa điểm", value: booking.location }
       ])}
 
@@ -415,7 +431,7 @@ exports.sendReminderToCustomerEmail = async (booking, customer) => {
 
     const mailOptions = {
       to: customer.email,
-      subject: `[Cao Hien Studio] Lịch chụp ảnh của bạn vào ngày mai (Mã đơn: #${booking._id.toString().slice(-8).toUpperCase()})`,
+      subject: `[Cao Hien Studio] Lịch chụp ảnh của bạn vào ngày mai (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Nhắc Nhở Lịch Chụp", content),
     };
 
@@ -442,8 +458,8 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
-        { label: "Thời gian", value: moment(booking.start_time).format("HH:mm DD/MM/YYYY") },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
+        { label: "Thời gian", value: formatVnDate(booking.start_time, "HH:mm DD/MM/YYYY") },
         { label: "Địa điểm", value: booking.location }
       ])}
 
@@ -455,7 +471,7 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
 
     const mailOptions = {
       to: adminEmail,
-      subject: `[Cao Hien Studio - Admin] Danh sách lịch chụp cần thực hiện hôm nay (Mã đơn: #${booking._id.toString().slice(-8).toUpperCase()})`,
+      subject: `[Cao Hien Studio - Admin] Danh sách lịch chụp cần thực hiện hôm nay (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Lịch Chụp Hôm Nay", content),
     };
 
@@ -465,46 +481,7 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
   }
 };
 
-// 5. Legacy: gui mail thong bao Admin khi don hang duoc chuyen sang IN_PROGRESS
-// Email legacy khi đơn được chuyển sang IN_PROGRESS.
-/**
- * Hàm gửi email thông báo hệ thống tự động chuyển trạng thái đơn (Cronjob).
- * Xử lý: Báo cho Admin biết đơn hàng đã được hệ thống tự động đánh dấu IN_PROGRESS.
- * @param {Object} booking - Thông tin đơn đặt lịch
- * @param {String} adminEmail - Email của Admin
- */
-exports.sendAutoInProgressToAdminEmail = async (booking, adminEmail) => {
-  try {
-    if (!adminEmail) return;
-
-    const content = `
-      <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 25px;">Đơn hàng sau vừa được cập nhật trạng thái sang <strong>Đang thực hiện (IN_PROGRESS)</strong>.</p>
-
-      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Đơn Hàng</h3>
-      ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
-        { label: "Ngày giờ chụp", value: moment(booking.start_time).format("DD/MM/YYYY HH:mm") },
-        { label: "Địa điểm", value: booking.location }
-      ])}
-
-      <div style="background-color: #e6f7ff; border-left: 4px solid #1890ff; padding: 15px; margin-top: 25px; border-radius: 4px;">
-        <p style="margin: 0; font-size: 14px; color: #0050b3;">Vui lòng kiểm tra lại đơn hàng trên hệ thống để cập nhật thêm thông tin hoặc chuyển sang trạng thái Hoàn thành nếu đã giao file và thu đủ tiền.</p>
-      </div>
-    `;
-
-    const mailOptions = {
-      to: adminEmail,
-      subject: `[Cao Hien Studio - Admin] Cap nhat trang thai don hang (Ma don: #${booking._id.toString().slice(-8).toUpperCase()})`,
-      html: baseTemplate("Cap Nhat Trang Thai", content),
-    };
-
-    await sendMail(mailOptions);
-  } catch (error) {
-    console.error("Loi gui email bao cap nhat trang thai:", error);
-  }
-};
-
-// 6. Gửi mail thông báo admin đã dời lịch chụp cho khách hàng.
+// 5. Gửi mail thông báo admin đã dời lịch chụp cho khách hàng.
 /**
  * Hàm gửi email thông báo dời lịch cho khách hàng.
  * Xử lý: So sánh lịch cũ và lịch mới, đính kèm link PDF hợp đồng đã cập nhật.
@@ -521,7 +498,9 @@ exports.sendRescheduleEmail = async (booking, customer, data) => {
     const sessionLabel = (session) => {
       if (session === "MORNING") return "Buổi sáng (08:00 – 12:00)";
       if (session === "AFTERNOON") return "Buổi chiều (13:00 – 17:00)";
+      if (session === "EVENING") return "Buổi tối (17:30 – 21:30)";
       if (session === "FULL_DAY") return "Cả ngày (08:00 – 17:00)";
+      if (session === "CUSTOM") return "Khung giờ tùy chỉnh";
       return session || "";
     };
 
@@ -541,7 +520,7 @@ exports.sendRescheduleEmail = async (booking, customer, data) => {
 
       <h3 style="font-size: 16px; color: #52c41a; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Lịch mới (đã xác nhận)</h3>
       ${renderTable([
-        { label: "Mã đơn", value: `#${booking._id.toString().slice(-8).toUpperCase()}` },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
         { label: "Ngày chụp", value: moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY") },
         { label: "Buổi chụp", value: sessionLabel(booking.shooting_session) },
         { label: "Thời gian", value: `${moment(booking.start_time).utcOffset(7).format("HH:mm")} – ${moment(booking.end_time).utcOffset(7).format("HH:mm")}` },
@@ -565,7 +544,7 @@ exports.sendRescheduleEmail = async (booking, customer, data) => {
 
     const mailOptions = {
       to: customer.email,
-      subject: `[Cao Hien Studio] Thông báo cập nhật lịch chụp (Mã đơn: #${booking._id.toString().slice(-8).toUpperCase()})`,
+      subject: `[Cao Hien Studio] Thông báo cập nhật lịch chụp (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
       html: baseTemplate("Thông Báo Dời Lịch Chụp", content),
     };
 

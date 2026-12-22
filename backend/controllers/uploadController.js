@@ -59,15 +59,17 @@ exports.uploadSingleImage = async (req, res) => {
  */
 exports.proxyDriveImage = async (req, res) => {
   try {
-    const { fileId } = req.params;
-    const { sz = "w2560" } = req.query;
-    if (!fileId) {
-      return res.status(400).send("File ID required");
+    const fileId = String(req.params.fileId || "").trim();
+    const rawSz  = String(req.query.sz || "w2560").trim();
+    if (!fileId || !/^[a-zA-Z0-9_-]{5,120}$/.test(fileId)) {
+      return res.status(400).send("Invalid File ID");
     }
+    const sz = /^[ws]\d{2,4}$/i.test(rawSz) ? rawSz : "w2560";
+    const sizeNum = sz.replace(/^[ws]/i, "");
 
     // Ưu tiên CDN lh3 Google trực tiếp, fallback về Drive thumbnail
-    const targetUrl = `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=s${sz.replace(/^w/i, "")}`;
-    const fallbackUrl = `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=${sz}`;
+    const targetUrl = `https://lh3.googleusercontent.com/d/${encodeURIComponent(fileId)}=s${sizeNum}`;
+    const fallbackUrl = `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w${sizeNum}`;
 
     let response = await fetch(targetUrl, {
       signal: AbortSignal.timeout(8000),

@@ -6,6 +6,7 @@
 const User       = require("../models/User");
 const OTP        = require("../models/OTP");
 const SiteLock   = require("../models/SiteLock");
+const Booking    = require("../models/Booking");
 const bcrypt     = require("bcryptjs");
 const jwt        = require("jsonwebtoken");
 const { sendOtpEmail } = require("../services/emailSender");
@@ -69,10 +70,14 @@ const respondOtpSendError = (res, error, fallbackMessage) => {
  */
 exports.register = async (req, res) => {
   try {
-    const { fullName, phone, email, password } = req.body;
+    const fullName = String(req.body.fullName || "").trim();
+    const phone    = String(req.body.phone || "").trim();
+    const email    = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+    const otp      = String(req.body.otp || "").trim();
 
     // Validate dữ liệu đầu vào
-    if (!NAME_REGEX.test(fullName)) {
+    if (!fullName || !NAME_REGEX.test(fullName)) {
       return res.status(400).json({
         message: "Họ và tên không hợp lệ (không chứa số hoặc ký tự đặc biệt)!",
       });
@@ -82,8 +87,24 @@ exports.register = async (req, res) => {
         message: "Số điện thoại phải bắt đầu bằng số 0 và có 10-11 chữ số!",
       });
     }
+    if (!EMAIL_REGEX.test(email)) {
+      return res.status(400).json({ message: "Email không hợp lệ!" });
+    }
     if (!PASSWORD_REGEX.test(password)) {
       return res.status(400).json({ message: "Mật khẩu không đạt yêu cầu bảo mật!" });
+    }
+    if (!otp) {
+      return res.status(400).json({ message: "Vui lòng xác thực mã OTP trước khi đăng ký!" });
+    }
+
+    // Xác thực OTP còn hiệu lực
+    const otpRecord = await OTP.findOne({
+      email,
+      otp,
+      createdAt: { $gt: new Date(Date.now() - 5 * 60 * 1000) },
+    });
+    if (!otpRecord) {
+      return res.status(400).json({ message: "Mã OTP không chính xác hoặc đã hết hạn!" });
     }
 
     // Kiểm tra email đã tồn tại
@@ -94,19 +115,25 @@ exports.register = async (req, res) => {
 
     // Mã hóa mật khẩu và tạo tài khoản
     const hashedPassword = await bcrypt.hash(password, 10);
-    await User.create({
+    const createdUser = await User.create({
       full_name:     fullName,
       phone,
       email,
       password_hash: hashedPassword,
     });
 
+    // Liên kết các đơn đặt lịch vãng lai trước đây có cùng email về tài khoản mới
+    await Booking.updateMany(
+      { customer_id: null, customer_email: email },
+      { $set: { customer_id: createdUser._id } },
+    );
+
     // Xóa OTP đã dùng để xác thực email đăng ký
     await OTP.deleteMany({ email });
 
     res.status(201).json({ message: "Đăng ký thành công!" });
   } catch (error) {
-    res.status(500).json({ message: "Lỗi server", error });
+    res.status(500).json({ message: "Lỗi server", error: error.message });
   }
 };
 
@@ -118,10 +145,15 @@ exports.register = async (req, res) => {
  */
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const email    = String(req.body.email || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
+
+    if (!email || !password) {
+      return res.status(400).json({ message: "Vui lòng nhập đầy đủ email và mật khẩu!" });
+    }
 
     // --- Super Admin hardcoded (chỉ lưu trong .env, không cần có trong DB) ---
-    const SUPER_ADMIN_EMAIL    = process.env.SUPER_ADMIN_EMAIL    || process.env.ADMIN_EMAIL;
+    const SUPER_ADMIN_EMAIL    = String(process.env.SUPER_ADMIN_EMAIL || process.env.ADMIN_EMAIL || "").trim().toLowerCase();
     const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD;
     const SUPER_ADMIN_NAME     = process.env.ADMIN_FULL_NAME || "Admin Cao Hiển Studio";
 
@@ -132,7 +164,7 @@ exports.login = async (req, res) => {
       password === SUPER_ADMIN_PASSWORD
     ) {
       const token = jwt.sign(
-        { isSuperAdmin: true, email: SUPER_ADMIN_EMAIL, full_name: SUPER_ADMIN_NAME },
+        { isSuperAdmin: true, email: SUPER_ADMIN_EMAIL, full_name: SUPER_ADMIN_NAME, role: "ADMIN" },
         process.env.JWT_SECRET,
         { expiresIn: "1d" }
       );
@@ -143,8 +175,9 @@ exports.login = async (req, res) => {
           id: "super-admin",
           email: SUPER_ADMIN_EMAIL,
           full_name: SUPER_ADMIN_NAME,
-          phone: "",
+          phone: process.env.ADMIN_PHONE || "",
           role: "ADMIN",
+          isSuperAdmin: true,
         },
       });
     }
@@ -175,7 +208,15 @@ exports.login = async (req, res) => {
       return res.status(400).json({ message: "Email hoặc mật khẩu không đúng!" });
     }
 
-    const token = jwt.sign({ id: user._id }, process.env.JWT_SECRET, {
+    // Đồng bộ các đơn đặt lịch vãng lai trước đây có cùng email về tài khoản khách hàng
+    if (user.role === "CUSTOMER" && user.email) {
+      await Booking.updateMany(
+        { customer_id: null, customer_email: String(user.email).trim().toLowerCase() },
+        { $set: { customer_id: user._id } },
+      );
+    }
+
+    const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, {
       expiresIn: "1d",
     });
 
@@ -191,30 +232,112 @@ exports.login = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({ message: "Lỗi server", error });
+    res.status(500).json({ message: "Lỗi server", error: error.message });
   }
 };
 
 /**
- * [POST] /api/auth/reset-password
+ * [POST] /api/auth/reset-password | [PUT] /api/auth/reset-password-profile
  * Đặt lại mật khẩu sau khi xác thực OTP thành công.
- * Validate độ mạnh mật khẩu, mã hóa bcrypt và xóa OTP.
+ * Validate độ mạnh mật khẩu, xác thực OTP hợp lệ, mã hóa bcrypt và xóa OTP.
  */
 exports.resetPassword = async (req, res) => {
   try {
-    const { email, newPassword } = req.body;
+    const newPassword = String(req.body.newPassword || "");
+    const otp         = String(req.body.otp || "").trim();
+
+    if (req.user?.isSuperAdmin) {
+      return res.status(400).json({
+        message: "Tài khoản Super Admin được cấu hình từ biến môi trường, không thể đổi mật khẩu trực tuyến.",
+      });
+    }
+
+    let targetUser = null;
+    let targetEmail = String(req.body.email || "").trim().toLowerCase();
+
+    if (req.user?.id) {
+      targetUser = await User.findById(req.user.id);
+      if (!targetUser) {
+        return res.status(404).json({ message: "Không tìm thấy tài khoản!" });
+      }
+      targetEmail = String(targetUser.email || "").trim().toLowerCase();
+    } else {
+      if (!EMAIL_REGEX.test(targetEmail)) {
+        return res.status(400).json({ message: "Email không hợp lệ!" });
+      }
+      targetUser = await User.findOne({ email: targetEmail });
+      if (!targetUser) {
+        return res.status(404).json({ message: "Không tìm thấy tài khoản với email này!" });
+      }
+    }
 
     if (!PASSWORD_REGEX.test(newPassword)) {
       return res.status(400).json({ message: "Mật khẩu không đạt yêu cầu bảo mật!" });
     }
+    if (!otp) {
+      return res.status(400).json({ message: "Vui lòng xác thực mã OTP trước khi đổi mật khẩu!" });
+    }
+
+    const otpRecord = await OTP.findOne({
+      email: targetEmail,
+      otp,
+      createdAt: { $gt: new Date(Date.now() - 5 * 60 * 1000) },
+    });
+    if (!otpRecord) {
+      return res.status(400).json({ message: "Mã OTP không chính xác hoặc đã hết hạn!" });
+    }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await User.findOneAndUpdate({ email }, { password_hash: hashedPassword });
-    await OTP.deleteMany({ email });
+    targetUser.password_hash = hashedPassword;
+    await targetUser.save();
+    await OTP.deleteMany({ email: targetEmail });
 
     res.status(200).json({ message: "Đổi mật khẩu thành công!" });
   } catch (error) {
-    res.status(500).json({ message: "Lỗi server", error });
+    res.status(500).json({ message: "Lỗi server", error: error.message });
+  }
+};
+
+/**
+ * [PUT] /api/auth/change-password
+ * Đổi mật khẩu bằng mật khẩu hiện tại (dùng cho Admin / người dùng đã đăng nhập).
+ */
+exports.changePassword = async (req, res) => {
+  try {
+    if (req.user?.isSuperAdmin) {
+      return res.status(400).json({
+        message: "Tài khoản Super Admin được cấu hình từ biến môi trường, không thể đổi mật khẩu trực tuyến.",
+      });
+    }
+
+    const oldPassword = String(req.body.oldPassword || "");
+    const newPassword = String(req.body.newPassword || "");
+
+    if (!oldPassword || !newPassword) {
+      return res.status(400).json({ message: "Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới!" });
+    }
+    if (!PASSWORD_REGEX.test(newPassword)) {
+      return res.status(400).json({
+        message: "Mật khẩu mới phải từ 8-16 ký tự, gồm chữ thường, chữ hoa, số và ký tự đặc biệt!",
+      });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return res.status(404).json({ message: "Không tìm thấy tài khoản!" });
+    }
+
+    const isMatch = await bcrypt.compare(oldPassword, user.password_hash);
+    if (!isMatch) {
+      return res.status(400).json({ message: "Mật khẩu hiện tại không chính xác!" });
+    }
+
+    user.password_hash = await bcrypt.hash(newPassword, 10);
+    await user.save();
+
+    return res.status(200).json({ message: "Đổi mật khẩu thành công!" });
+  } catch (error) {
+    return res.status(500).json({ message: "Lỗi server", error: error.message });
   }
 };
 
@@ -345,20 +468,40 @@ exports.sendUpdateOtp = async (req, res) => {
  */
 exports.getMe = async (req, res) => {
   try {
+    if (req.user?.isSuperAdmin) {
+      return res.status(200).json({
+        _id: "super-admin",
+        id: "super-admin",
+        email: req.user.email,
+        full_name: req.user.full_name || process.env.ADMIN_FULL_NAME || "Admin Cao Hiển Studio",
+        phone: process.env.ADMIN_PHONE || "",
+        role: "ADMIN",
+        isSuperAdmin: true,
+      });
+    }
     const user = await User.findById(req.user.id).select("-password_hash");
+    if (!user) {
+      return res.status(404).json({ message: "Không tìm thấy người dùng" });
+    }
     res.status(200).json(user);
   } catch (error) {
-    res.status(500).json({ message: "Lỗi server" });
+    res.status(500).json({ message: "Lỗi server", error: error.message });
   }
 };
 
 /**
- * [PUT] /api/auth/profile
+ * [PUT] /api/auth/update-profile
  * Cập nhật profile người dùng (họ tên, SĐT, email).
  * Đổi email bắt buộc phải có OTP hợp lệ gửi đến email mới.
  */
 exports.updateProfile = async (req, res) => {
   try {
+    if (req.user?.isSuperAdmin) {
+      return res.status(400).json({
+        message: "Tài khoản Super Admin được cấu hình từ biến môi trường, không thể chỉnh sửa tại đây.",
+      });
+    }
+
     const { full_name, phone, otp } = req.body;
     const email = String(req.body.email || "").trim().toLowerCase();
 
@@ -370,17 +513,32 @@ exports.updateProfile = async (req, res) => {
     const updateData = {};
 
     // Cập nhật họ tên và SĐT nếu được gửi lên và không rỗng
-    if (full_name !== undefined && full_name.trim() !== "") {
-      updateData.full_name = full_name.trim();
+    if (full_name !== undefined && String(full_name).trim() !== "") {
+      const trimmedName = String(full_name).trim();
+      if (!NAME_REGEX.test(trimmedName)) {
+        return res.status(400).json({
+          message: "Họ và tên không hợp lệ (không chứa số hoặc ký tự đặc biệt)!",
+        });
+      }
+      updateData.full_name = trimmedName;
     }
-    if (phone !== undefined && phone.trim() !== "") {
-      updateData.phone = phone.trim();
+    if (phone !== undefined && String(phone).trim() !== "") {
+      const trimmedPhone = String(phone).trim();
+      if (!PHONE_REGEX.test(trimmedPhone)) {
+        return res.status(400).json({
+          message: "Số điện thoại phải bắt đầu bằng số 0 và có 10-11 chữ số!",
+        });
+      }
+      updateData.phone = trimmedPhone;
     }
 
     // Đổi email: yêu cầu OTP hợp lệ
     const isEmailChanged = email && email !== currentUser.email;
 
     if (isEmailChanged) {
+      if (!EMAIL_REGEX.test(email)) {
+        return res.status(400).json({ message: "Email mới không hợp lệ!" });
+      }
       // Kiểm tra email mới chưa được dùng bởi tài khoản khác
       const existingUser = await User.findOne({ email, _id: { $ne: req.user.id } });
       if (existingUser) {

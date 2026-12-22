@@ -282,8 +282,11 @@ exports.getAllGalleries = async (req, res) => {
  */
 exports.getGalleryById = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy album" });
+    }
     const gallery = await PublicGallery.findById(req.params.id)
-      .populate("service_ids",     "name base_price");
+      .populate("service_ids", "name base_price thumbnail");
 
     if (!gallery || !gallery.is_active) {
       return res.status(404).json({ message: "Không tìm thấy album" });
@@ -298,6 +301,41 @@ exports.getGalleryById = async (req, res) => {
     });
   } catch (error) {
     console.error("Get gallery detail error:", error);
+    res.status(500).json({ message: "Lỗi lấy chi tiết album", error: error.message });
+  }
+};
+
+/**
+ * [GET] /api/galleries/admin/:id
+ * Admin lấy chi tiết album theo ID (bao gồm cả album đang ẩn is_active = false).
+ */
+exports.getGalleryByIdAdmin = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ message: "Không tìm thấy album" });
+    }
+    const gallery = await PublicGallery.findById(req.params.id)
+      .populate("service_ids", "name base_price thumbnail");
+
+    if (!gallery) {
+      return res.status(404).json({ message: "Không tìm thấy album" });
+    }
+
+    let images = [];
+    if (gallery.drive_folder_id) {
+      try {
+        images = await googleDriveService.listImagesInFolder(gallery.drive_folder_id);
+      } catch (driveErr) {
+        console.warn(`Admin get gallery ${gallery._id} Drive fallback:`, driveErr.message);
+      }
+    }
+
+    res.status(200).json({
+      gallery: toGalleryObject(gallery, images),
+      images,
+    });
+  } catch (error) {
+    console.error("Get gallery detail admin error:", error);
     res.status(500).json({ message: "Lỗi lấy chi tiết album", error: error.message });
   }
 };

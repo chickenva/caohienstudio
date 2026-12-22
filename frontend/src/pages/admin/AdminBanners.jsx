@@ -3,7 +3,7 @@
  * Trang quản lý Banner / Poster cho Admin.
  * CRUD banner đơn giản + Kéo thả sắp xếp thứ tự (dnd-kit).
  */
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Table, Button, Modal, Form, Input, DatePicker,
   Switch, Space, Tag, message, Typography, Popconfirm,

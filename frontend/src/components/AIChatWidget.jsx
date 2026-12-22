@@ -16,12 +16,21 @@ import axios from "axios";
 import "./AIChatWidget.css";
 
 // ==========================================
-// Render Markdown đơn giản thành HTML an toàn ở mức cơ bản cho bong bóng chat
+// Render Markdown đơn giản thành HTML an toàn (escape HTML trước để chống XSS)
 // ==========================================
-// Chuyển một số cú pháp Markdown phổ biến thành HTML.
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// Chuyển một số cú pháp Markdown phổ biến thành HTML sau khi đã escape HTML.
 function renderMarkdown(text) {
   if (!text) return "";
-  let html = text
+  let html = escapeHtml(text)
     // Bold
     .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
     // Italic

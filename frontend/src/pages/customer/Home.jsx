@@ -560,7 +560,7 @@ const Home = () => {
             <Col xs={24} md={8} className="scroll-reveal stagger-1">
               <div className="testimonial-card-luxury">
                 <p className="testimonial-text">
-                  "Chúng tôi đã có một bộ ảnh cưới vô cùng ưng ý. Cao Hiến Studio bắt trọn từng khoảnh khắc tự nhiên nhất của hai vợ chồng."
+                  "Chúng tôi đã có một bộ ảnh cưới vô cùng ưng ý. Cao Hiển Studio bắt trọn từng khoảnh khắc tự nhiên nhất của hai vợ chồng."
                 </p>
                 <div className="testimonial-author">Nguyễn Hoàng & Mai Chi</div>
                 <div className="testimonial-context">Pre-wedding Album</div>

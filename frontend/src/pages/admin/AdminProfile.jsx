@@ -2,7 +2,7 @@
  * AdminProfile.jsx
  * Trang hồ sơ Admin: xem/chỉnh thông tin cá nhân và đổi mật khẩu.
  */
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Card,
   Form,
@@ -12,10 +12,9 @@ import {
   Col,
   Avatar,
   message,
-  Divider,
   Typography,
-  Space,
   Tag,
+  Alert,
 } from "antd";
 import {
   UserOutlined,
@@ -27,9 +26,10 @@ import {
 } from "@ant-design/icons";
 import axios from "axios";
 
-const { Title, Text } = Typography;
+const { Title } = Typography;
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
+const PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()>.]).{8,16}$/;
 
 // Trang admin cập nhật thông tin hồ sơ cá nhân.
 const AdminProfile = () => {
@@ -50,79 +50,54 @@ const AdminProfile = () => {
 
   const getToken = () => localStorage.getItem("token");
 
-  useEffect(() => {
-    fillForm(user);
-    fetchCurrentUser();
-  }, []);
-
-  const fillForm = (userData) => {
+  const fillForm = useCallback((userData) => {
     form.setFieldsValue({
       full_name: userData?.full_name || userData?.fullName || "",
       email: userData?.email || "",
       phone: userData?.phone || "",
     });
-  };
+  }, [form]);
 
-  const saveUserToLocal = (userData) => {
-    const normalizedUser = {
-      ...user,
-      ...userData,
-      full_name: userData.full_name || userData.fullName || user.full_name,
-    };
+  const saveUserToLocal = useCallback((userData) => {
+    setUser((prev) => {
+      const normalizedUser = {
+        ...prev,
+        ...userData,
+        full_name: userData.full_name || userData.fullName || prev.full_name,
+      };
+      localStorage.setItem("user", JSON.stringify(normalizedUser));
+      fillForm(normalizedUser);
+      return normalizedUser;
+    });
+  }, [fillForm]);
 
-    localStorage.setItem("user", JSON.stringify(normalizedUser));
-    setUser(normalizedUser);
-    fillForm(normalizedUser);
-  };
-
-  const requestWithFallback = async (method, urls, data = null) => {
-    let lastError = null;
-
-    for (const url of urls) {
-      try {
-        return await axios({
-          method,
-          url: `${API_URL}${url}`,
-          data,
-          headers: {
-            Authorization: `Bearer ${getToken()}`,
-          },
-        });
-      } catch (error) {
-        lastError = error;
-
-        // Nếu route tồn tại nhưng lỗi do validation/quyền/token thì không thử route khác nữa
-        if (![404, 405].includes(error.response?.status)) {
-          throw error;
-        }
-      }
-    }
-
-    throw lastError;
-  };
-
-  const fetchCurrentUser = async () => {
+  const fetchCurrentUser = useCallback(async () => {
     setFetching(true);
 
     try {
-      const res = await requestWithFallback("get", [
-        "/auth/me",
-        "/users/me",
-        "/users/profile",
-      ]);
+      const res = await axios.get(`${API_URL}/auth/me`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
+      });
 
-      const currentUser = res.data.user || res.data.data || res.data;
+      const currentUser = res.data?.user || res.data?.data || res.data;
 
       if (currentUser) {
         saveUserToLocal(currentUser);
       }
-    } catch (error) {
+    } catch {
       // Không báo đỏ nếu chỉ lỗi fetch profile, vì localStorage vẫn có user để hiển thị
-      fillForm(user);
     } finally {
       setFetching(false);
     }
-  };
+  }, [saveUserToLocal]);
+
+  useEffect(() => {
+    fillForm(user);
+    fetchCurrentUser();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const isSuperAdmin = Boolean(user?.isSuperAdmin || user?.id === "super-admin");
 
   const handleUpdateProfile = async (values) => {
     setLoading(true);
@@ -133,17 +108,18 @@ const AdminProfile = () => {
         phone: values.phone,
       };
 
-      const res = await requestWithFallback(
-        "put",
-        ["/auth/update-profile", "/auth/me/update-profile", "/users/profile"],
+      const res = await axios.put(
+        `${API_URL}/auth/update-profile`,
         payload,
+        { headers: { Authorization: `Bearer ${getToken()}` } },
       );
 
-      const updatedUser = res.data.user || res.data.data || res.data;
+      const updatedUser = res.data?.user || res.data?.data || res.data;
+      if (updatedUser) {
+        saveUserToLocal(updatedUser);
+      }
 
-      saveUserToLocal(updatedUser);
-
-      message.success("Cập nhật thông tin tài khoản thành công");
+      message.success(res.data?.message || "Cập nhật thông tin tài khoản thành công");
     } catch (error) {
       message.error(
         error.response?.data?.message || "Lỗi cập nhật thông tin tài khoản",
@@ -157,29 +133,16 @@ const AdminProfile = () => {
     setPassLoading(true);
 
     try {
-      const payload = {
-        oldPassword: values.oldPassword,
-        old_password: values.oldPassword,
-        currentPassword: values.oldPassword,
-        current_password: values.oldPassword,
-
-        newPassword: values.newPassword,
-        new_password: values.newPassword,
-        password: values.newPassword,
-      };
-
-      await requestWithFallback(
-        "put",
-        [
-          "/users/change-password",
-          "/auth/change-password",
-          "/auth/update-profile",
-          "/auth/me/update-profile",
-        ],
-        payload,
+      const res = await axios.put(
+        `${API_URL}/auth/change-password`,
+        {
+          oldPassword: values.oldPassword,
+          newPassword: values.newPassword,
+        },
+        { headers: { Authorization: `Bearer ${getToken()}` } },
       );
 
-      message.success("Đổi mật khẩu thành công");
+      message.success(res.data?.message || "Đổi mật khẩu thành công");
       passwordForm.resetFields();
     } catch (error) {
       message.error(
@@ -216,6 +179,16 @@ const AdminProfile = () => {
         >
         </Button>
       </div>
+
+      {isSuperAdmin && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 20, borderRadius: 10 }}
+          message="Tài khoản Super Admin (cấu hình từ biến môi trường)"
+          description="Thông tin đăng nhập của tài khoản Super Admin được quản lý trực tiếp trong cấu hình hệ thống (.env / Render Environment)."
+        />
+      )}
 
       <Row gutter={[24, 24]}>
         <Col xs={24}>
@@ -290,6 +263,7 @@ const AdminProfile = () => {
                 htmlType="submit"
                 icon={<SaveOutlined />}
                 loading={loading}
+                disabled={isSuperAdmin}
                 style={{ background: "#BFA16A", borderColor: "#BFA16A", borderRadius: 8, height: 40, padding: "0 24px" }}
               >
                 Lưu thay đổi
@@ -321,9 +295,17 @@ const AdminProfile = () => {
               <Form.Item
                 label="Mật khẩu mới"
                 name="newPassword"
+                extra={
+                  <span style={{ fontSize: 11, color: "#8c8c8c" }}>
+                    8-16 ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt.
+                  </span>
+                }
                 rules={[
                   { required: true, message: "Vui lòng nhập mật khẩu mới" },
-                  { min: 6, message: "Mật khẩu mới phải có ít nhất 6 ký tự" },
+                  {
+                    pattern: PASSWORD_REGEX,
+                    message: "Mật khẩu mới chưa đủ mạnh (8-16 ký tự, có chữ hoa, thường, số và ký tự đặc biệt)",
+                  },
                 ]}
               >
                 <Input.Password prefix={<LockOutlined />} placeholder="Nhập mật khẩu mới" size="large" style={{ borderRadius: 8 }} />
@@ -353,6 +335,7 @@ const AdminProfile = () => {
                 htmlType="submit"
                 icon={<LockOutlined />}
                 loading={passLoading}
+                disabled={isSuperAdmin}
                 style={{ background: "#BFA16A", borderColor: "#BFA16A", borderRadius: 8, height: 40, padding: "0 24px" }}
               >
                 Cập nhật mật khẩu

@@ -2,10 +2,10 @@
  * MyBookings.jsx
  * Trang lịch sử đặt lịch của khách hàng đã đăng nhập.
  */
-import React, { useState, useEffect, useMemo } from "react";
-import { Table, Tag, Button, message, Space, Select, Card, Row, Col, Alert } from "antd";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { Table, Tag, Button, message, Space, Select, Card, Row, Col, Alert, Typography } from "antd";
 import { useNavigate } from "react-router-dom";
-import { EyeOutlined, ReloadOutlined, CalendarOutlined, FileTextOutlined } from "@ant-design/icons";
+import { EyeOutlined, ReloadOutlined, FileTextOutlined } from "@ant-design/icons";
 import axios from "axios";
 import dayjs from "dayjs";
 import "../../Home.css";
@@ -14,11 +14,14 @@ import {
   getStatusConfig,
   normalizeBookingStatus,
   getBookingSchedulePhase,
+  formatBookingCodeWithHash,
+  formatCustomerSessionLabel,
 } from "../../utils/bookingStatus";
+
+const { Text } = Typography;
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#9a8a78";
-const FONT_SERIF = '"Playfair Display", "Times New Roman", serif';
 
 const STATUS_OPTIONS = CUSTOMER_STATUS_OPTIONS;
 
@@ -67,30 +70,48 @@ const MyBookings = () => {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    fetchBookings();
-  }, []);
-
   // Lấy danh sách booking của user đang đăng nhập.
-  const fetchBookings = async () => {
+  const fetchBookings = useCallback(async () => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      navigate("/login", { replace: true, state: { returnTo: "/customer/my-bookings" } });
+      return;
+    }
+
+    try {
+      const storedUser = JSON.parse(localStorage.getItem("user") || "null");
+      if (storedUser?.role === "ADMIN") {
+        navigate("/admin/orders", { replace: true });
+        return;
+      }
+    } catch {
+      // ignore parse error
+    }
+
     setLoading(true);
 
     try {
-      const token = localStorage.getItem("token");
-
       const res = await axios.get(`${API_URL}/bookings/my-bookings`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
       setBookings(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
+      if (err.response?.status === 401) {
+        navigate("/login", { replace: true, state: { returnTo: "/customer/my-bookings" } });
+        return;
+      }
       message.error(
         err.response?.data?.message || "Không thể tải danh sách lịch chụp",
       );
     } finally {
       setLoading(false);
     }
-  };
+  }, [navigate]);
+
+  useEffect(() => {
+    fetchBookings();
+  }, [fetchBookings]);
 
   // Lọc đơn theo trạng thái đang chọn trên giao diện (tự động gộp trạng thái legacy).
   const filteredBookings = useMemo(() => {
@@ -100,6 +121,17 @@ const MyBookings = () => {
 
   const columns = [
     {
+      title: "MÃ ĐƠN",
+      dataIndex: "_id",
+      key: "_id",
+      width: 130,
+      render: (_, record) => (
+        <Text code style={{ fontWeight: 700 }}>
+          {formatBookingCodeWithHash(record)}
+        </Text>
+      ),
+    },
+    {
       title: "NGÀY/BUỔI CHỤP",
       key: "shoot_time",
       render: (_, record) => (
@@ -108,9 +140,7 @@ const MyBookings = () => {
             {dayjs(record.start_time).format("DD/MM/YYYY")}
           </div>
           <div style={{ fontSize: "12px", color: "#888" }}>
-            {record.shooting_session
-              ? `${dayjs(record.start_time).format("HH:mm")} - ${dayjs(record.end_time).format("HH:mm")}`
-              : "Studio sẽ liên hệ để chốt buổi/giờ"}
+            {formatCustomerSessionLabel(record)}
           </div>
         </div>
       ),

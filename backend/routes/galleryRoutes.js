@@ -2,12 +2,14 @@
 const express = require("express");
 const router = express.Router();
 const galleryController = require("../controllers/galleryController");
-const { verifyToken, verifyAdmin } = require("../middleware/authMiddleware");
+const { verifyAdmin } = require("../middleware/authMiddleware");
 
 // ==========================================
 // ADMIN ROUTES
 // ==========================================
 router.get("/admin/all", verifyAdmin, galleryController.getAllGalleriesAdmin);
+
+router.get("/admin/:id", verifyAdmin, galleryController.getGalleryByIdAdmin);
 
 router.post("/admin", verifyAdmin, galleryController.createGallery);
 

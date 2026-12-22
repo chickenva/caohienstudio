@@ -3,14 +3,13 @@
  * Layout tổng cho Admin: sidebar điều hướng, header và vùng nội dung.
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { Layout, Menu, Button, message, Avatar, Dropdown, Divider, Tooltip, Switch } from "antd";
+import { Layout, Menu, Button, message, Avatar, Dropdown, Tooltip, Switch } from "antd";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import Logo from "../Logo";
 import {
   DashboardOutlined,
   UserOutlined,
-  SolutionOutlined,
   AppstoreOutlined,
   ShoppingCartOutlined,
   LogoutOutlined,
@@ -30,6 +29,18 @@ import {
 } from "@ant-design/icons";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
+
+const decodeJwtPayload = (token) => {
+  try {
+    const segment = token?.split(".")?.[1];
+    if (!segment) return null;
+    const base64 = segment.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+};
 
 const { Sider, Content } = Layout;
 
@@ -80,17 +91,10 @@ const AdminLayout = () => {
 
       setAdmin(userData);
 
-      // Detect super admin from JWT payload
-      try {
-        const token = localStorage.getItem("token");
-        if (token) {
-          const payload = JSON.parse(atob(token.split(".")[1]));
-          setIsSuperAdmin(payload.isSuperAdmin === true);
-        }
-      } catch {
-        // Bỏ qua nếu token không ở định dạng JWT chuẩn
-      }
-    } catch (error) {
+      // Detect super admin from JWT payload (Base64URL-safe)
+      const payload = decodeJwtPayload(token);
+      setIsSuperAdmin(payload?.isSuperAdmin === true);
+    } catch {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
       navigate("/login", { replace: true });
@@ -141,7 +145,7 @@ const AdminLayout = () => {
     }
   };
 
-  const menuItems = [
+  const menuItems = useMemo(() => [
     {
       key: "/admin/dashboard",
       icon: <DashboardOutlined />,
@@ -153,7 +157,7 @@ const AdminLayout = () => {
       label: "Thời khóa biểu",
     },
     {
-      key: "/admin/orders",
+      key: "group-orders",
       icon: <ShoppingCartOutlined />,
       label: "Đơn đặt lịch",
       children: [
@@ -167,7 +171,7 @@ const AdminLayout = () => {
       label: "Mẫu hợp đồng",
     },
     {
-      key: "/admin/galleries",
+      key: "group-galleries",
       icon: <PictureOutlined />,
       label: "Thư viện ảnh",
       children: [
@@ -177,7 +181,7 @@ const AdminLayout = () => {
       ],
     },
     {
-      key: "/admin/services",
+      key: "group-services",
       icon: <AppstoreOutlined />,
       label: "Gói dịch vụ",
       children: [
@@ -197,7 +201,7 @@ const AdminLayout = () => {
       label: "Lịch lễ & Ngày nghỉ",
     },
     {
-      key: "/admin/accounts",
+      key: "group-accounts",
       icon: <TeamOutlined />,
       label: "Tài khoản",
       children: [
@@ -206,7 +210,7 @@ const AdminLayout = () => {
       ],
     },
     {
-      key: "/admin/website",
+      key: "group-website",
       icon: <GlobalOutlined />,
       label: "Website",
       children: [
@@ -215,20 +219,20 @@ const AdminLayout = () => {
         { key: "/admin/website/gallery-images", label: "Trang Thư viện ảnh" },
       ],
     },
-  ];
+  ], []);
 
   const selectedKeys = useMemo(() => {
     const path = location.pathname;
-    const flattenItems = menuItems.flatMap((item) =>
-      item.children ? [item, ...item.children] : [item],
+    const leafItems = menuItems.flatMap((item) =>
+      item.children ? item.children : [item],
     );
 
-    const matched = flattenItems
+    const matched = leafItems
       .filter((item) => !item.key.includes("?") && (path === item.key || path.startsWith(`${item.key}/`)))
       .sort((a, b) => b.key.length - a.key.length)[0];
 
     return matched ? [matched.key] : [path];
-  }, [location.pathname, location.search]);
+  }, [location.pathname, menuItems]);
 
   const currentOpenKeys = useMemo(() => {
     const path = location.pathname;
@@ -240,7 +244,7 @@ const AdminLayout = () => {
         ),
       )
       .map((item) => item.key);
-  }, [location.pathname]);
+  }, [location.pathname, menuItems]);
 
   useEffect(() => {
     if (!collapsed) {

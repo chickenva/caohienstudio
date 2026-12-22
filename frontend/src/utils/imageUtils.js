@@ -9,17 +9,6 @@
  */
 import { API_URL } from "../config/api";
 
-/**
- * Phát hiện thiết bị di động để chuyển sang dùng proxy backend
- * (drive.google.com/thumbnail thường bị chặn trên mobile / in-app browser).
- */
-const isMobile = () => {
-  if (typeof navigator === "undefined") return false;
-  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|mobile|CriOS/i.test(
-    navigator.userAgent,
-  );
-};
-
 export const FALLBACK_GALLERY_IMAGE =
   "https://images.unsplash.com/photo-1519741497674-611481863552?q=80&w=1600&auto=format&fit=crop";
 
@@ -106,10 +95,6 @@ export const buildProxyUrl = (fileId, size = "w1200") => {
   if (!fileId) return "";
   return `${API_URL}/upload/drive-proxy/${encodeURIComponent(fileId)}?sz=${size}`;
 };
-
-// Đổi size dạng s1800 sang w1800 theo format thumbnail Drive.
-const getDriveThumbnailSize = (size = "s1800") =>
-  size.startsWith("s") ? `w${size.slice(1)}` : size;
 
 // Nâng kích thước ảnh và chuyển đổi mọi định dạng link Google Drive về URL CDN trực tiếp tốc độ cao.
 export const upgradeGoogleImageUrl = (url, size = "s1800") => {
@@ -217,11 +202,12 @@ export const buildGalleryShareUrl = (galleryOrId) => {
   const id = typeof galleryOrId === "string" ? galleryOrId : galleryOrId?._id;
   if (!id) return "";
   const configuredBase = String(import.meta.env.VITE_SHARE_BASE_URL || "").trim().replace(/\/+$/, "");
-  const isLocalBrowser =
+  const isNonBrandedHost =
     typeof window !== "undefined" &&
-    /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+    /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname) ||
+    (typeof window !== "undefined" && /\.onrender\.com$/i.test(window.location.hostname));
   const browserOrigin =
-    typeof window !== "undefined" && !isLocalBrowser ? window.location.origin : "";
+    typeof window !== "undefined" && !isNonBrandedHost ? window.location.origin : "";
   const baseUrl = configuredBase || browserOrigin || PUBLIC_SITE_ORIGIN;
   const updatedAt =
     typeof galleryOrId === "object" && galleryOrId?.updatedAt
