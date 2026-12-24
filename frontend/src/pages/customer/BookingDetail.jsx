@@ -36,6 +36,8 @@ import {
   getBookingSchedulePhase,
   formatBookingCodeWithHash,
   formatCustomerSessionLabel,
+  ADJUSTMENT_TYPE_META,
+  formatSignedCurrencyDelta,
 } from "../../utils/bookingStatus";
 
 const { Text, Paragraph } = Typography;
@@ -155,7 +157,7 @@ const BookingDetail = () => {
 
     try {
       const storedUser = JSON.parse(localStorage.getItem("user") || "null");
-      if (storedUser?.role === "ADMIN") {
+      if (["ADMIN", "SUPER_ADMIN"].includes(storedUser?.role)) {
         navigate(`/admin/orders/${id}`, { replace: true });
         return;
       }
@@ -411,6 +413,27 @@ const BookingDetail = () => {
             </Descriptions.Item>
           )}
 
+          {((booking.reschedule_reason_type && booking.reschedule_reason_type !== "NONE") ||
+            Number(booking.reschedule_surcharge_amount || 0) > 0) && (
+            <Descriptions.Item label="Phụ thu dời lịch">
+              {booking.reschedule_reason_type === "WEATHER_FORCE_MAJEURE" ? (
+                <Tag color="green" style={{ margin: 0 }}>
+                  Miễn phí (0đ) — Thời tiết xấu / Bất khả kháng / Do Studio
+                </Tag>
+              ) : (
+                <span>
+                  <strong>{formatCurrency(booking.reschedule_surcharge_amount || 0)}</strong>
+                  <span style={{ color: "#666", marginLeft: 6 }}>(Do khách hàng yêu cầu)</span>
+                </span>
+              )}
+              {booking.reschedule_reason_note && (
+                <div style={{ fontSize: 12.5, color: "#666", marginTop: 4 }}>
+                  Lý do: {booking.reschedule_reason_note}
+                </div>
+              )}
+            </Descriptions.Item>
+          )}
+
           <Descriptions.Item label="Dịch vụ chính">
             {mainServicesList.length > 0 ? (
               <div style={{ display: "flex", flexDirection: "column" }}>
@@ -487,6 +510,113 @@ const BookingDetail = () => {
             )}
           </Descriptions.Item>
         </Descriptions>
+
+        {Array.isArray(booking.post_confirm_adjustments) && booking.post_confirm_adjustments.length > 0 && (
+          <div
+            style={{
+              marginTop: 22,
+              background: "#FAF7F2",
+              border: "1px solid #E8DED2",
+              borderRadius: 10,
+              padding: "16px 20px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 8,
+                marginBottom: 12,
+              }}
+            >
+              <strong style={{ fontSize: 15, color: "#1f1f1f" }}>
+                Bảng kê phát sinh & điều chỉnh sau khi chốt lịch
+              </strong>
+              <Tag color="gold" style={{ margin: 0 }}>
+                {booking.post_confirm_adjustments.length} mục đã ghi nhận
+              </Tag>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {booking.post_confirm_adjustments.map((adj, idx) => {
+                const meta = ADJUSTMENT_TYPE_META[adj.type] || { color: "default", tag: adj.label };
+                const delta = Number(adj.amount_delta || 0);
+                const deltaColor = delta > 0 ? "#cf1322" : delta < 0 ? "#389e0d" : "#8c8c8c";
+                return (
+                  <div
+                    key={`${adj.type || "adj"}-${adj.created_at || idx}-${idx}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: 12,
+                      padding: "10px 12px",
+                      background: "#fff",
+                      border: "1px solid #EFEAE2",
+                      borderRadius: 8,
+                    }}
+                  >
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 3 }}>
+                        <Tag color={meta.color} style={{ margin: 0 }}>
+                          {meta.tag}
+                        </Tag>
+                        <strong style={{ fontSize: 13.5, color: "#222" }}>{adj.label}</strong>
+                        {adj.created_at && (
+                          <span style={{ fontSize: 11.5, color: "#999" }}>
+                            · {dayjs(adj.created_at).format("HH:mm DD/MM/YYYY")}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 13, color: "#555" }}>
+                        {adj.detail ? (
+                          adj.detail
+                        ) : adj.before || adj.after ? (
+                          <>
+                            <span style={{ color: "#8c8c8c" }}>{adj.before || "—"}</span>
+                            <span style={{ margin: "0 6px", color: PRIMARY_COLOR, fontWeight: 700 }}>→</span>
+                            <strong style={{ color: "#1f1f1f" }}>{adj.after || "—"}</strong>
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+                    <strong style={{ color: deltaColor, whiteSpace: "nowrap", fontSize: 13.5 }}>
+                      {delta !== 0
+                        ? formatSignedCurrencyDelta(delta)
+                        : adj.type === "RESCHEDULE_SURCHARGE"
+                          ? "Miễn phí (0đ)"
+                          : "0đ"}
+                    </strong>
+                  </div>
+                );
+              })}
+            </div>
+            <div
+              style={{
+                marginTop: 12,
+                paddingTop: 10,
+                borderTop: "1px dashed #E2D5C3",
+                fontSize: 12.5,
+                color: "#666",
+                display: "flex",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 8,
+              }}
+            >
+              <span>
+                Khoản đã thanh toán ({formatCurrency(booking.paid_amount)}) luôn được giữ nguyên.
+              </span>
+              <span>
+                Còn lại cần tất toán:{" "}
+                <strong style={{ color: getRemainingAmountColor(booking.remaining_amount) }}>
+                  {formatCurrency(booking.remaining_amount)}
+                </strong>
+              </span>
+            </div>
+          </div>
+        )}
 
         {canPay && (
           <div

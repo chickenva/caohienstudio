@@ -59,8 +59,8 @@ const formatShootingSessionForContract = (booking, sessionKeyOrLabel) => {
 };
 const SUPPORTED_TEMPLATE_KEYS = new Set([
   "booking_code", "customer_name", "customer_email", "customer_phone", "location", "shoot_date",
-  "shooting_session", "main_services", "addons", "travel_surcharge", "total_amount", "deposit_amount",
-  "remaining_amount", "contract_note", "contract_date", "services_text",
+  "shooting_session", "main_services", "addons", "travel_surcharge", "reschedule_surcharge",
+  "total_amount", "deposit_amount", "remaining_amount", "contract_note", "contract_date", "services_text",
   ...Array.from({ length: ITEM_ROW_COUNT }, (_, index) => [
     `item_${index + 1}_name`, `item_${index + 1}_quantity`, `item_${index + 1}_unit_price`, `item_${index + 1}_amount`,
   ]).flat(),
@@ -100,17 +100,28 @@ const buildContractData = (booking, overrides = {}) => {
 
   const customer = booking.customer_id || {};
   const total = Number(booking.total_amount || 0);
-  const deposit = booking.deposit_amount !== undefined && booking.deposit_amount !== null
-    ? Number(booking.deposit_amount)
-    : Math.round(total * Number(booking.deposit_percent || 30) / 100);
+  // Với đơn đã CONFIRMED / COMPLETED và có số tiền thực thu (paid_amount), đồng bộ ô Đã cọc / Đã thanh toán trên PDF theo thực thu để Còn lại khớp 100% với bảng Payment
+  const actualPaid =
+    ["CONFIRMED", "COMPLETED"].includes(booking.status) && Number(booking.paid_amount || 0) > 0
+      ? Number(booking.paid_amount)
+      : null;
+  const deposit = actualPaid !== null
+    ? actualPaid
+    : (booking.deposit_amount !== undefined && booking.deposit_amount !== null
+      ? Number(booking.deposit_amount)
+      : Math.round(total * Number(booking.deposit_percent || 30) / 100));
   const packageItems = [...main, ...addons].map((service) => ({
     name: String(service.name || "Gói dịch vụ"),
     amount: Number(service.base_price || 0),
   }));
   const travel = Math.max(0, Number(booking.travel_surcharge_amount || 0));
-  const adjustment = total - packageItems.reduce((sum, item) => sum + item.amount, 0) - travel;
+  const rescheduleSurcharge = booking.reschedule_reason_type === "WEATHER_FORCE_MAJEURE"
+    ? 0
+    : Math.max(0, Number(booking.reschedule_surcharge_amount || 0));
+  const adjustment = total - packageItems.reduce((sum, item) => sum + item.amount, 0) - travel - rescheduleSurcharge;
   const fixedItems = [];
   if (travel) fixedItems.push({ name: "Phụ thu di chuyển", amount: travel });
+  if (rescheduleSurcharge) fixedItems.push({ name: "Phụ thu dời lịch", amount: rescheduleSurcharge });
   if (adjustment) fixedItems.push({ name: "Điều chỉnh theo tổng đơn", amount: adjustment });
   const packageCapacity = Math.max(1, ITEM_ROW_COUNT - fixedItems.length);
   let visiblePackages = packageItems;
@@ -143,9 +154,10 @@ const buildContractData = (booking, overrides = {}) => {
     main_services: main.map((service) => service.name).join(", "),
     addons: addons.map((service) => service.name).join(", ") || "Không có",
     travel_surcharge: travel,
+    reschedule_surcharge: rescheduleSurcharge,
     total_amount: total,
     deposit_amount: deposit,
-    remaining_amount: total - deposit,
+    remaining_amount: Math.max(0, total - deposit),
     contract_note: String(booking.contract_note || ""),
     contract_date: moment(booking.contract_sent_at || undefined).utcOffset(7).format("DD/MM/YYYY"),
   };
@@ -202,6 +214,7 @@ const detectFieldKey = (value) => {
   if (/^(dich vu|dich vu chinh|goi chup|goi dich vu)$/.test(label)) return "main_services";
   if (/^(goi di kem|dich vu them|addon)$/.test(label)) return "addons";
   if (/^(phu thu di chuyen|phi di chuyen)$/.test(label)) return "travel_surcharge";
+  if (/^(phu thu doi lich|phi doi lich)$/.test(label)) return "reschedule_surcharge";
   if (/^(tong tien|tong cong|tong gia tri)$/.test(label)) return "total_amount";
   if (/^(tien coc|dat coc( truoc)?|coc truoc)$/.test(label)) return "deposit_amount";
   if (/^(con lai|tien con lai|thanh toan con lai|tat toan con lai)$/.test(label)) return "remaining_amount";
@@ -249,7 +262,7 @@ const detectWorksheetFieldMapping = (worksheet) => {
       const field = detectFieldKey(label);
       if (field) {
         let valueCell = target;
-        if (["total_amount", "deposit_amount", "remaining_amount", "travel_surcharge"].includes(field)
+        if (["total_amount", "deposit_amount", "remaining_amount", "travel_surcharge", "reschedule_surcharge"].includes(field)
           && (valueCell.value === null || valueCell.value === undefined || String(valueCell.value).trim() === "")) {
           for (let column = target.col + 1; column <= target.col + 4; column += 1) {
             const candidate = worksheet.getCell(rowNumber, column);
@@ -381,7 +394,7 @@ const renderDocx = async (buffer, data, tempDir) => {
     const zip = new PizZip(buffer);
     const doc = new Docxtemplater(zip, { paragraphLoop: true, linebreaks: true });
     const docxData = { ...data };
-    const moneyKeys = ["travel_surcharge", "total_amount", "deposit_amount", "remaining_amount"];
+    const moneyKeys = ["travel_surcharge", "reschedule_surcharge", "total_amount", "deposit_amount", "remaining_amount"];
     for (let index = 1; index <= ITEM_ROW_COUNT; index += 1) {
       moneyKeys.push(`item_${index}_unit_price`, `item_${index}_amount`);
     }

@@ -207,3 +207,44 @@ export const formatCustomerSessionLabel = (booking) => {
 
   return CUSTOMER_SESSION_LABELS[session] || session;
 };
+
+export const RESCHEDULE_REASON_OPTIONS = [
+  { value: "NONE", label: "Không có / Giữ lịch cũ (0đ)" },
+  {
+    value: "WEATHER_FORCE_MAJEURE",
+    label: "Thời tiết xấu / Bất khả kháng / Do Studio — Miễn phụ thu (0đ)",
+  },
+  {
+    value: "CUSTOMER_REQUEST",
+    label: "Do khách hàng yêu cầu — Áp dụng phụ thu dời lịch",
+  },
+];
+
+export const getRescheduleReasonLabel = (reasonType) => {
+  if (reasonType === "WEATHER_FORCE_MAJEURE") {
+    return "Miễn phí (0đ) — Thời tiết xấu / Bất khả kháng / Do Studio";
+  }
+  if (reasonType === "CUSTOMER_REQUEST") {
+    return "Do khách hàng yêu cầu";
+  }
+  return "Không áp dụng";
+};
+
+export const formatSignedCurrencyDelta = (delta) => {
+  const num = Number(delta || 0);
+  if (num > 0) return `+${Math.abs(num).toLocaleString("vi-VN")}đ`;
+  if (num < 0) return `-${Math.abs(num).toLocaleString("vi-VN")}đ`;
+  return "0đ";
+};
+
+export const ADJUSTMENT_TYPE_META = {
+  SERVICE_ADDED: { color: "green", tag: "Thêm gói" },
+  SERVICE_REMOVED: { color: "volcano", tag: "Bớt gói" },
+  SCHEDULE_CHANGED: { color: "blue", tag: "Dời lịch" },
+  LOCATION_CHANGED: { color: "cyan", tag: "Đổi địa điểm" },
+  TRAVEL_SURCHARGE: { color: "orange", tag: "Phụ thu di chuyển" },
+  RESCHEDULE_SURCHARGE: { color: "gold", tag: "Phụ thu dời lịch" },
+  TOTAL_ADJUSTED: { color: "purple", tag: "Điều chỉnh tổng" },
+  CONTRACT_NOTE: { color: "default", tag: "Điều khoản HĐ" },
+};
+

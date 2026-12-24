@@ -4,7 +4,7 @@
  * - Đầu trang: Form chỉnh sửa thông tin đơn (khách hàng, dịch vụ, lịch chụp, địa điểm, tài chính, ghi chú)
  * - Cuối trang: Trình xem trước hợp đồng PDF trực tiếp, cho phép cập nhật tức thì và tạo hợp đồng kèm mã QR.
  */
-import React, { useEffect, useState, useCallback, useRef } from "react";
+import React, { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import {
   Typography,
   Card,
@@ -53,7 +53,15 @@ import { useNavigate, useParams } from "react-router-dom";
 import axios from "axios";
 import dayjs from "dayjs";
 import { getBandForDistance } from "../../utils/shootingLocations";
-import { getStatusConfig, getBookingSchedulePhase, formatBookingCode, formatCustomerSessionLabel } from "../../utils/bookingStatus";
+import {
+  getStatusConfig,
+  getBookingSchedulePhase,
+  formatBookingCode,
+  formatCustomerSessionLabel,
+  RESCHEDULE_REASON_OPTIONS,
+  formatSignedCurrencyDelta,
+  ADJUSTMENT_TYPE_META,
+} from "../../utils/bookingStatus";
 import TimetableWidget, { useTimetableWidgetState } from "../../components/admin/TimetableWidget";
 import "./AdminOrderDetail.css";
 
@@ -150,12 +158,23 @@ export default function AdminOrderDetail() {
   const [contractTypeOptions, setContractTypeOptions] = useState([]);
   const [servicesLoading, setServicesLoading] = useState(false);
 
-  // Form watchers & state
+  // Form watchers & state (tất cả Form.useWatch gọi cố định ở top-level)
   const editShootingType = Form.useWatch("shooting_type", form);
   const editNoteValue = Form.useWatch("note", form);
   const editTotalAmountVal = Form.useWatch("total_amount", form);
   const editDepositAmountVal = Form.useWatch("deposit_amount", form);
   const watchedDepositPercent = Form.useWatch("deposit_percent", form);
+  const editRescheduleReasonType = Form.useWatch("reschedule_reason_type", form);
+  const editRescheduleSurchargeVal = Form.useWatch("reschedule_surcharge_amount", form);
+  const editRescheduleReasonNote = Form.useWatch("reschedule_reason_note", form);
+  const editShootDateVal = Form.useWatch("shoot_date", form);
+  const editShootingSessionVal = Form.useWatch("shooting_session", form);
+  const editCustomStartTimeVal = Form.useWatch("custom_start_time", form);
+  const editCustomEndTimeVal = Form.useWatch("custom_end_time", form);
+  const editUseCustomTimeVal = Form.useWatch("use_custom_time_on_contract", form);
+  const editLocationVal = Form.useWatch("location", form);
+  const editTravelSurchargeVal = Form.useWatch("travel_surcharge_amount", form);
+  const editContractNoteVal = Form.useWatch("contract_note", form);
   const editDepositPercent =
     Number(editTotalAmountVal) > 0 && editDepositAmountVal !== undefined && editDepositAmountVal !== null
       ? Math.min(100, Math.max(0, Math.round((Number(editDepositAmountVal) / Number(editTotalAmountVal)) * 100)))
@@ -182,7 +201,7 @@ export default function AdminOrderDetail() {
   const [contractSuccessModalOpen, setContractSuccessModalOpen] = useState(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
   const [timetableModalOpen, setTimetableModalOpen] = useTimetableWidgetState();
-  const lastSentSnapshotRef = useRef(null);
+  const [lastSentSnapshot, setLastSentSnapshot] = useState(null);
 
   // Cảnh báo người dùng khi đóng tab/reload trình duyệt nếu có thay đổi chưa lưu
   useEffect(() => {
@@ -293,7 +312,7 @@ export default function AdminOrderDetail() {
         const templateOptions = templatesRes.data?.options || [];
         setContractTypeOptions(templateOptions);
         setBooking(data);
-        lastSentSnapshotRef.current = data;
+        setLastSentSnapshot(data);
 
         const total = data.total_amount || 0;
         const depositPct = data.deposit_percent ?? 30;
@@ -360,6 +379,12 @@ export default function AdminOrderDetail() {
           use_custom_time_on_contract: Boolean(data.use_custom_time_on_contract),
           location: data.location || (data.shooting_type === "STUDIO" ? "Cao Hiển Studio" : ""),
           travel_surcharge_amount: data.travel_surcharge_amount || 0,
+          reschedule_reason_type: data.reschedule_reason_type || "NONE",
+          reschedule_reason_note: data.reschedule_reason_note || "",
+          reschedule_surcharge_amount:
+            data.reschedule_reason_type === "CUSTOMER_REQUEST"
+              ? Number(data.reschedule_surcharge_amount || 0)
+              : 0,
           deposit_percent: depositPct,
           total_amount: total,
           deposit_amount: depositAmt,
@@ -424,17 +449,43 @@ export default function AdminOrderDetail() {
     [servicesList]
   );
 
-  const recalcTotalFromServices = useCallback(
-    (mainSvcIds, addonIds) => {
-      return (
-        calculateServiceSubtotal(mainSvcIds, addonIds) +
-        Number(form.getFieldValue("travel_surcharge_amount") || 0)
-      );
+  const getEffectiveRescheduleSurcharge = useCallback(
+    (reasonTypeOverride, amountOverride) => {
+      const reason =
+        reasonTypeOverride !== undefined
+          ? reasonTypeOverride
+          : form.getFieldValue("reschedule_reason_type") || "NONE";
+      if (reason !== "CUSTOMER_REQUEST") return 0;
+      const raw =
+        amountOverride !== undefined
+          ? amountOverride
+          : form.getFieldValue("reschedule_surcharge_amount") || 0;
+      return Math.max(0, Number(raw || 0));
     },
-    [calculateServiceSubtotal, form]
+    [form]
+  );
+
+  const recalcTotalFromServices = useCallback(
+    (mainSvcIds, addonIds, { travelOverride, rescheduleReasonOverride, rescheduleAmountOverride } = {}) => {
+      const travel =
+        travelOverride !== undefined
+          ? Math.max(0, Number(travelOverride || 0))
+          : Number(form.getFieldValue("travel_surcharge_amount") || 0);
+      const rescheduleFee = getEffectiveRescheduleSurcharge(
+        rescheduleReasonOverride,
+        rescheduleAmountOverride
+      );
+      return calculateServiceSubtotal(mainSvcIds, addonIds) + travel + rescheduleFee;
+    },
+    [calculateServiceSubtotal, form, getEffectiveRescheduleSurcharge]
   );
 
   const isConfirmedOrder = booking?.status === "CONFIRMED";
+  const confirmedPaidAmount = Number(booking?.paid_amount || 0);
+  const showRescheduleSection =
+    isConfirmedOrder ||
+    (booking?.reschedule_reason_type && booking.reschedule_reason_type !== "NONE") ||
+    Number(booking?.reschedule_surcharge_amount || 0) > 0;
 
   const handleMainServiceChange = (svcIds) => {
     setIsDirty(true);
@@ -477,10 +528,46 @@ export default function AdminOrderDetail() {
   const handleTravelSurchargeChange = (val) => {
     setIsDirty(true);
     const amount = Math.max(0, Number(val || 0));
-    const total = calculateServiceSubtotal(selectedMainService, selectedAddonIds) + amount;
+    const total = recalcTotalFromServices(selectedMainService, selectedAddonIds, {
+      travelOverride: amount,
+    });
     const pct = form.getFieldValue("deposit_percent") || 30;
     form.setFieldsValue({
       travel_surcharge_amount: amount,
+      total_amount: total,
+      ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
+    });
+  };
+
+  const handleRescheduleReasonChange = (reasonType) => {
+    setIsDirty(true);
+    const nextAmount =
+      reasonType === "CUSTOMER_REQUEST"
+        ? Math.max(0, Number(form.getFieldValue("reschedule_surcharge_amount") || 0))
+        : 0;
+    const total = recalcTotalFromServices(selectedMainService, selectedAddonIds, {
+      rescheduleReasonOverride: reasonType,
+      rescheduleAmountOverride: nextAmount,
+    });
+    const pct = form.getFieldValue("deposit_percent") || 30;
+    form.setFieldsValue({
+      reschedule_reason_type: reasonType,
+      reschedule_surcharge_amount: nextAmount,
+      total_amount: total,
+      ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
+    });
+  };
+
+  const handleRescheduleSurchargeChange = (val) => {
+    setIsDirty(true);
+    const amount = Math.max(0, Number(val || 0));
+    const total = recalcTotalFromServices(selectedMainService, selectedAddonIds, {
+      rescheduleReasonOverride: "CUSTOMER_REQUEST",
+      rescheduleAmountOverride: amount,
+    });
+    const pct = form.getFieldValue("deposit_percent") || 30;
+    form.setFieldsValue({
+      reschedule_surcharge_amount: amount,
       total_amount: total,
       ...(isConfirmedOrder ? {} : { deposit_amount: Math.round((total * pct) / 100) }),
     });
@@ -596,7 +683,9 @@ export default function AdminOrderDetail() {
         const newAmount = Number(estimate.surchargeAmount || 0);
         form.setFieldsValue({ travel_surcharge_amount: newAmount });
 
-        const total = calculateServiceSubtotal(selectedMainService, selectedAddonIds) + newAmount;
+        const total = recalcTotalFromServices(selectedMainService, selectedAddonIds, {
+          travelOverride: newAmount,
+        });
         const pct = form.getFieldValue("deposit_percent") || 30;
         form.setFieldsValue({
           total_amount: total,
@@ -614,14 +703,230 @@ export default function AdminOrderDetail() {
     }
   };
 
+  // Bảng kê phát sinh trực tiếp (so sánh snapshot trước chỉnh sửa/gửi mail gần nhất vs form hiện tại)
+  const liveAdjustments = useMemo(() => {
+    const snapshot = lastSentSnapshot || booking;
+    if (!snapshot || snapshot.status !== "CONFIRMED") return [];
+
+    const items = [];
+    const oldServicesList = [
+      ...(snapshot.original_service_ids?.length
+        ? snapshot.original_service_ids
+        : snapshot.service_id
+          ? [snapshot.service_id]
+          : []),
+      ...getBookingAddons(snapshot),
+    ].filter(Boolean);
+
+    const oldMap = new Map();
+    oldServicesList.forEach((svc) => {
+      const sid = getServiceId(svc);
+      if (sid && !oldMap.has(sid)) {
+        const fromCatalog = servicesList.find((item) => String(item._id) === sid);
+        oldMap.set(sid, {
+          name: (typeof svc === "object" ? svc.name : null) || fromCatalog?.name || "Gói dịch vụ",
+          base_price: Number((typeof svc === "object" ? svc.base_price : null) ?? fromCatalog?.base_price ?? 0),
+        });
+      }
+    });
+
+    const newIds = [...new Set([...(selectedMainService || []), ...(selectedAddonIds || [])].map(String).filter(Boolean))];
+    let trackedMoneyDelta = 0;
+
+    // 1. Thêm gói
+    newIds.forEach((sid) => {
+      if (!oldMap.has(sid)) {
+        const svc = servicesList.find((item) => String(item._id) === sid);
+        const price = Number(svc?.base_price || 0);
+        trackedMoneyDelta += price;
+        items.push({
+          type: "SERVICE_ADDED",
+          label: "Thêm gói dịch vụ",
+          detail: `+ ${svc?.name || "Gói dịch vụ"}`,
+          before: "",
+          after: svc?.name || "Gói dịch vụ",
+          amount_delta: price,
+        });
+      }
+    });
+
+    // 2. Bớt gói
+    oldMap.forEach((info, sid) => {
+      if (!newIds.includes(sid)) {
+        trackedMoneyDelta -= info.base_price;
+        items.push({
+          type: "SERVICE_REMOVED",
+          label: "Bớt gói dịch vụ",
+          detail: `- ${info.name}`,
+          before: info.name,
+          after: "",
+          amount_delta: -info.base_price,
+        });
+      }
+    });
+
+    // 3. Dời ngày / buổi chụp
+    const oldDate = snapshot.start_time ? dayjs(snapshot.start_time).format("DD/MM/YYYY") : "";
+    const newDate = editShootDateVal ? editShootDateVal.format("DD/MM/YYYY") : oldDate;
+    const oldSession = formatCustomerSessionLabel(snapshot);
+    const sessionKey = editShootingSessionVal || snapshot.shooting_session || "";
+    const startStr = editCustomStartTimeVal ? editCustomStartTimeVal.format("HH:mm") : null;
+    const endStr = editCustomEndTimeVal ? editCustomEndTimeVal.format("HH:mm") : null;
+    let newSession = sessionKey
+      ? SESSION_LABELS[sessionKey] || sessionKey
+      : "Studio sẽ liên hệ để tư vấn và chốt buổi/giờ";
+    if (sessionKey && (editUseCustomTimeVal || sessionKey === "CUSTOM") && startStr && endStr) {
+      const shortName = SESSION_SHORT_NAMES[sessionKey];
+      newSession =
+        shortName && sessionKey !== "CUSTOM"
+          ? `${shortName} (${startStr} – ${endStr})`
+          : `Khung giờ riêng (${startStr} – ${endStr})`;
+    }
+    if (
+      oldDate !== newDate ||
+      oldSession.replace(/[-–]/g, "-") !== newSession.replace(/[-–]/g, "-")
+    ) {
+      items.push({
+        type: "SCHEDULE_CHANGED",
+        label: "Dời lịch chụp",
+        detail: "",
+        before: `${oldDate || "Chưa có"} · ${oldSession}`,
+        after: `${newDate || "Chưa có"} · ${newSession}`,
+        amount_delta: 0,
+      });
+    }
+
+    // 4. Đổi địa điểm
+    const oldLocation = String(snapshot.location || "").trim();
+    const newLocation =
+      editShootingType === "STUDIO"
+        ? "Cao Hiển Studio"
+        : String(editLocationVal ?? oldLocation).trim();
+    if (oldLocation !== newLocation) {
+      items.push({
+        type: "LOCATION_CHANGED",
+        label: "Đổi địa điểm",
+        detail: "",
+        before: oldLocation || "Chưa có",
+        after: newLocation || "Chưa có",
+        amount_delta: 0,
+      });
+    }
+
+    // 5. Phụ thu di chuyển
+    const oldTravel = Number(snapshot.travel_surcharge_amount || 0);
+    const newTravel = editShootingType === "STUDIO" ? 0 : Math.max(0, Number(editTravelSurchargeVal ?? oldTravel));
+    if (oldTravel !== newTravel) {
+      const travelDelta = newTravel - oldTravel;
+      trackedMoneyDelta += travelDelta;
+      items.push({
+        type: "TRAVEL_SURCHARGE",
+        label: "Phụ thu di chuyển",
+        detail: "",
+        before: `${oldTravel.toLocaleString("vi-VN")}đ`,
+        after: `${newTravel.toLocaleString("vi-VN")}đ`,
+        amount_delta: travelDelta,
+      });
+    }
+
+    // 6. Phụ thu dời lịch (hoặc miễn phí do thời tiết / bất khả kháng / Studio)
+    const oldReason = snapshot.reschedule_reason_type || "NONE";
+    const newReason = editRescheduleReasonType || "NONE";
+    const oldReschedFee = oldReason === "CUSTOMER_REQUEST" ? Number(snapshot.reschedule_surcharge_amount || 0) : 0;
+    const newReschedFee = newReason === "CUSTOMER_REQUEST" ? Math.max(0, Number(editRescheduleSurchargeVal || 0)) : 0;
+    const reasonNoteTrimmed = String(editRescheduleReasonNote || "").trim();
+    const oldReasonNote = String(snapshot.reschedule_reason_note || "").trim();
+    if (oldReason !== newReason || oldReschedFee !== newReschedFee || (newReason !== "NONE" && oldReasonNote !== reasonNoteTrimmed)) {
+      const reschedDelta = newReschedFee - oldReschedFee;
+      trackedMoneyDelta += reschedDelta;
+      const notePart = reasonNoteTrimmed ? ` (${reasonNoteTrimmed})` : "";
+      const detailText =
+        newReason === "WEATHER_FORCE_MAJEURE"
+          ? `Miễn phí (0đ) — Thời tiết xấu / Bất khả kháng / Do Studio${notePart}`
+          : newReason === "CUSTOMER_REQUEST"
+            ? `Do khách hàng yêu cầu: ${newReschedFee.toLocaleString("vi-VN")}đ${notePart}`
+            : "Không áp dụng (0đ)";
+      items.push({
+        type: "RESCHEDULE_SURCHARGE",
+        label: "Phụ thu dời lịch",
+        detail: detailText,
+        before: `${oldReschedFee.toLocaleString("vi-VN")}đ`,
+        after: `${newReschedFee.toLocaleString("vi-VN")}đ`,
+        amount_delta: reschedDelta,
+      });
+    }
+
+    // 7. Điều chỉnh tổng đơn thủ công (ngoài các mục trên)
+    const oldTotal = Number(snapshot.total_amount || 0);
+    const newTotal = Number(editTotalAmountVal ?? oldTotal);
+    const manualExtraDelta = newTotal - oldTotal - trackedMoneyDelta;
+    if (manualExtraDelta !== 0) {
+      items.push({
+        type: "TOTAL_ADJUSTED",
+        label: "Điều chỉnh tổng đơn",
+        detail: manualExtraDelta > 0 ? "Phát sinh điều chỉnh bổ sung" : "Giảm trừ điều chỉnh đơn",
+        before: `${oldTotal.toLocaleString("vi-VN")}đ`,
+        after: `${newTotal.toLocaleString("vi-VN")}đ`,
+        amount_delta: manualExtraDelta,
+      });
+    }
+
+    // 8. Điều khoản hợp đồng
+    const oldContractNote = String(snapshot.contract_note || "").trim();
+    const newContractNote = String(editContractNoteVal ?? oldContractNote).trim();
+    if (oldContractNote !== newContractNote) {
+      items.push({
+        type: "CONTRACT_NOTE",
+        label: "Điều khoản hợp đồng",
+        detail: "",
+        before: oldContractNote || "Không có",
+        after: newContractNote || "Không có",
+        amount_delta: 0,
+      });
+    }
+
+    return items;
+  }, [
+    lastSentSnapshot,
+    booking,
+    servicesList,
+    selectedMainService,
+    selectedAddonIds,
+    editShootDateVal,
+    editShootingSessionVal,
+    editCustomStartTimeVal,
+    editCustomEndTimeVal,
+    editUseCustomTimeVal,
+    editShootingType,
+    editLocationVal,
+    editTravelSurchargeVal,
+    editRescheduleReasonType,
+    editRescheduleSurchargeVal,
+    editRescheduleReasonNote,
+    editTotalAmountVal,
+    editContractNoteVal,
+  ]);
+
+  const baselineTotalAmount = Number((lastSentSnapshot || booking)?.total_amount || 0);
+  const liveTotalAmount = Number(editTotalAmountVal ?? booking?.total_amount ?? 0);
+  const liveTotalDelta = liveTotalAmount - baselineTotalAmount;
+  const liveRemainingAmount = Math.max(0, liveTotalAmount - confirmedPaidAmount);
+  const isTotalBelowPaid = isConfirmedOrder && confirmedPaidAmount > 0 && liveTotalAmount < confirmedPaidAmount;
+
   // 3. Hàm lưu thông tin đơn hàng
-  const saveBookingInfo = async (silent = false) => {
+  const saveBookingInfo = async (silent = false, { skipContractSync } = {}) => {
     const values = await form.validateFields();
     setSavingInfo(true);
     try {
-      const surchargeAmount = Number(values.travel_surcharge_amount || 0);
+      const surchargeAmount =
+        values.shooting_type === "STUDIO" ? 0 : Math.max(0, Number(values.travel_surcharge_amount || 0));
       const surchargeStatus =
         values.shooting_type === "STUDIO" || surchargeAmount === 0 ? "NOT_APPLICABLE" : "ESTIMATED";
+      const rescheduleReasonType = values.reschedule_reason_type || "NONE";
+      const rescheduleSurchargeAmount =
+        rescheduleReasonType === "CUSTOMER_REQUEST"
+          ? Math.max(0, Number(values.reschedule_surcharge_amount || 0))
+          : 0;
 
       const payload = {
         ...values,
@@ -630,6 +935,9 @@ export default function AdminOrderDetail() {
         customer_email: values.customer_email?.trim() || "",
         travel_surcharge_amount: surchargeAmount,
         travel_surcharge_status: surchargeStatus,
+        reschedule_reason_type: rescheduleReasonType,
+        reschedule_reason_note: values.reschedule_reason_note?.trim() || "",
+        reschedule_surcharge_amount: rescheduleSurchargeAmount,
         shoot_date: values.shoot_date ? values.shoot_date.format("YYYY-MM-DD") : undefined,
         custom_start_time: values.custom_start_time ? values.custom_start_time.format("HH:mm") : undefined,
         custom_end_time: values.custom_end_time ? values.custom_end_time.format("HH:mm") : undefined,
@@ -638,36 +946,36 @@ export default function AdminOrderDetail() {
         travel_distance_km: editTravelDistanceKm,
         travel_pricing_source: editTravelPricingSource,
         ...(editTravelCoordinates ? { travel_destination_coordinates: editTravelCoordinates } : {}),
-        skip_contract_sync: Boolean(silent),
+        skip_contract_sync: skipContractSync !== undefined ? Boolean(skipContractSync) : Boolean(silent),
       };
 
       const res = await axios.put(`${API_URL}/bookings/${id}/info`, payload, {
         headers: { Authorization: `Bearer ${getToken()}` },
       });
 
-      setBooking(res.data?.booking || res.data);
+      const savedBooking = res.data?.booking || res.data;
+      setBooking((prev) => ({ ...(prev || {}), ...(savedBooking || {}) }));
       setIsDirty(false);
       if (!silent) {
         await fetchPreviewBlob(buildCurrentOverrides(), { silent: true });
         message.success("Cập nhật thông tin và đồng bộ hợp đồng thành công!");
       }
-      return true;
+      return savedBooking;
     } catch (err) {
       if (err?.errorFields) {
         message.error("Vui lòng kiểm tra lại các trường thông tin bắt buộc!");
-        return false;
+        return null;
       }
       message.error(err.response?.data?.message || "Không thể cập nhật thông tin đơn hàng.");
-      return false;
+      return null;
     } finally {
       setSavingInfo(false);
     }
   };
 
-  // 4. Xem trước hợp đồng PDF trực tiếp
+  // 4. Xem trước hợp đồng PDF trực tiếp (đồng bộ luôn PDF trên Cloudinary để khách mở link cũ không thấy bản lỗi thời)
   const handlePreviewPdf = async () => {
-    // Lưu thông tin trước để backend có dữ liệu cập nhật
-    const saved = await saveBookingInfo(true);
+    const saved = await saveBookingInfo(true, { skipContractSync: false });
     if (!saved) return;
 
     const ok = await fetchPreviewBlob(buildCurrentOverrides(), { silent: false });
@@ -771,11 +1079,12 @@ export default function AdminOrderDetail() {
     const formValuesBeforeSave = form.getFieldsValue(true);
     const changesSummary =
       booking?.status === "CONFIRMED"
-        ? buildOrderChangesSummary(lastSentSnapshotRef.current || booking, formValuesBeforeSave)
+        ? buildOrderChangesSummary(lastSentSnapshot || booking, formValuesBeforeSave)
         : [];
+    const adjustmentsToSend = booking?.status === "CONFIRMED" ? [...liveAdjustments] : [];
 
-    const saved = await saveBookingInfo(true);
-    if (!saved) return;
+    const savedBooking = await saveBookingInfo(true);
+    if (!savedBooking) return;
 
     setCreatingContract(true);
     try {
@@ -792,6 +1101,7 @@ export default function AdminOrderDetail() {
           contract_file_url: genRes.data.contract_file_url || genRes.data.pdf_url,
           contract_original_name: genRes.data.contract_original_name,
           ...(changesSummary.length > 0 ? { changes: changesSummary } : {}),
+          ...(adjustmentsToSend.length > 0 ? { adjustments: adjustmentsToSend } : {}),
         },
         { headers: { Authorization: `Bearer ${getToken()}` } }
       );
@@ -802,7 +1112,8 @@ export default function AdminOrderDetail() {
         : sendRes.data.pdf_url;
 
       const updatedBookingState = {
-        ...booking,
+        ...(booking || {}),
+        ...(savedBooking || {}),
         ...(sendRes.data.booking || {}),
         status: sendRes.data.booking?.status || (booking?.status === "CONFIRMED" ? "CONFIRMED" : "WAITING_PAYMENT"),
         contract_file_url: sendRes.data.booking?.contract_file_url || genRes.data.contract_file_url,
@@ -815,7 +1126,7 @@ export default function AdminOrderDetail() {
         isConfirmedUpdate: updatedBookingState.status === "CONFIRMED",
       });
       setBooking(updatedBookingState);
-      lastSentSnapshotRef.current = updatedBookingState;
+      setLastSentSnapshot(updatedBookingState);
 
       // Đồng bộ ngay khung Xem trước PDF ở dưới trang với đúng file hợp đồng vừa tạo
       if (contractToken) {
@@ -1229,8 +1540,106 @@ export default function AdminOrderDetail() {
 
               {/* TÀI CHÍNH */}
               <Divider orientation="left" className="form-divider">
-                4. Tài chính & Thanh toán cọc
+                4. Tài chính, Phát sinh & Thanh toán cọc
               </Divider>
+
+              {showRescheduleSection && (
+                <div className="reschedule-surcharge-panel">
+                  <div className="reschedule-panel-header">
+                    <span className="reschedule-panel-title">
+                      Dời lịch & Phụ thu dời lịch (áp dụng cho đơn đã chốt cọc)
+                    </span>
+                    {Number(booking?.reschedule_count || 0) > 0 && (
+                      <Tag color="blue" style={{ margin: 0 }}>
+                        Đã dời lịch {booking.reschedule_count} lần
+                      </Tag>
+                    )}
+                  </div>
+                  <Row gutter={16}>
+                    <Col xs={24} md={12}>
+                      <Form.Item
+                        label="Lý do dời lịch"
+                        name="reschedule_reason_type"
+                        extra={
+                          editRescheduleReasonType === "WEATHER_FORCE_MAJEURE" ? (
+                            <span style={{ fontSize: 11.5, color: "#389e0d" }}>
+                              ✓ Miễn phí phụ thu dời lịch (0đ). Lưu ý: thêm gói dịch vụ hoặc đổi địa điểm ngoại cảnh vẫn tính phát sinh bình thường.
+                            </span>
+                          ) : editRescheduleReasonType === "CUSTOMER_REQUEST" ? (
+                            <span style={{ fontSize: 11.5, color: "#ad6800" }}>
+                              Nhập phụ thu dời lịch ở ô bên cạnh — tổng đơn và số tiền còn lại sẽ tự động cộng dồn.
+                            </span>
+                          ) : null
+                        }
+                      >
+                        <Select
+                          size="large"
+                          onChange={handleRescheduleReasonChange}
+                          options={RESCHEDULE_REASON_OPTIONS}
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} md={12}>
+                      <Form.Item
+                        label={
+                          <Space size={4}>
+                            <span>Phụ thu dời lịch (Admin nhập)</span>
+                            <Tooltip title="Tự động khóa 0đ khi dời lịch do thời tiết xấu / bất khả kháng / do Studio. Mở nhập tay khi khách yêu cầu dời lịch.">
+                              <InfoCircleOutlined style={{ color: "#BFA16A", fontSize: 13 }} />
+                            </Tooltip>
+                          </Space>
+                        }
+                        name="reschedule_surcharge_amount"
+                      >
+                        <InputNumber
+                          style={{ width: "100%" }}
+                          min={0}
+                          step={100000}
+                          size="large"
+                          addonAfter="đ"
+                          disabled={editRescheduleReasonType !== "CUSTOMER_REQUEST"}
+                          formatter={(v) => (v != null && v !== "" ? `${v}`.replace(/\B(?=(\d{3})+(?!\d))/g, ",") : "")}
+                          parser={(v) => (v ? v.replace(/\D/g, "") : "")}
+                          onChange={handleRescheduleSurchargeChange}
+                        />
+                      </Form.Item>
+                      {editRescheduleReasonType === "CUSTOMER_REQUEST" && (
+                        <div className="reschedule-quick-presets" style={{ marginTop: -14, marginBottom: 14 }}>
+                          <span style={{ fontSize: 11.5, color: "#888" }}>Mức gợi ý:</span>
+                          {[300000, 500000, 1000000].map((preset) => (
+                            <Button
+                              key={preset}
+                              size="small"
+                              onClick={() => handleRescheduleSurchargeChange(preset)}
+                              style={{ fontSize: 11.5, borderColor: "#d9c8a9", color: "#8b7045" }}
+                            >
+                              {preset.toLocaleString("vi-VN")}đ
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </Col>
+                    {editRescheduleReasonType && editRescheduleReasonType !== "NONE" && (
+                      <Col xs={24}>
+                        <Form.Item
+                          label="Ghi chú lý do dời lịch (hiển thị trên bảng kê & email gửi khách)"
+                          name="reschedule_reason_note"
+                        >
+                          <Input
+                            size="large"
+                            placeholder={
+                              editRescheduleReasonType === "WEATHER_FORCE_MAJEURE"
+                                ? "VD: Mưa lớn khu vực Bến Tre / Studio sắp xếp lại ekip..."
+                                : "VD: Gia đình khách đổi ngày đãi tiệc sang cuối tuần sau..."
+                            }
+                          />
+                        </Form.Item>
+                      </Col>
+                    )}
+                  </Row>
+                </div>
+              )}
+
               <Row gutter={16}>
                 <Col xs={24} md={8}>
                   <Form.Item
@@ -1277,7 +1686,25 @@ export default function AdminOrderDetail() {
                   <Form.Item
                     label="Tổng tiền đơn hàng"
                     name="total_amount"
-                    rules={[{ required: true, message: "Vui lòng nhập tổng tiền" }]}
+                    rules={[
+                      { required: true, message: "Vui lòng nhập tổng tiền" },
+                      {
+                        validator: (_, value) => {
+                          if (
+                            isConfirmedOrder &&
+                            confirmedPaidAmount > 0 &&
+                            Number(value || 0) < confirmedPaidAmount
+                          ) {
+                            return Promise.reject(
+                              new Error(
+                                `Tổng tiền mới không được nhỏ hơn số tiền khách đã thanh toán (${confirmedPaidAmount.toLocaleString("vi-VN")}đ)`
+                              )
+                            );
+                          }
+                          return Promise.resolve();
+                        },
+                      },
+                    ]}
                   >
                     <InputNumber
                       style={{ width: "100%" }}
@@ -1299,7 +1726,7 @@ export default function AdminOrderDetail() {
                     extra={
                       isConfirmedOrder ? (
                         <span style={{ fontSize: 11, color: "#389e0d" }}>
-                          ✓ Đơn đã nhận cọc — tự động giữ nguyên khoản cọc đã thanh toán khi sửa dịch vụ/phụ thu.
+                          ✓ Đã thanh toán thực tế: <strong>{confirmedPaidAmount.toLocaleString("vi-VN")}đ</strong> — giữ nguyên khi sửa gói/phụ thu.
                         </span>
                       ) : null
                     }
@@ -1316,6 +1743,167 @@ export default function AdminOrderDetail() {
                   </Form.Item>
                 </Col>
               </Row>
+
+              {/* Bảng kê phát sinh & đối chiếu số tiền còn lại cho đơn CONFIRMED */}
+              {isConfirmedOrder && (
+                <div className="adjustment-breakdown-box">
+                  <div className="adjustment-breakdown-header">
+                    <Space size={8} wrap>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: "#1f1f1f" }}>
+                        Bảng kê phát sinh & thay đổi (sau chốt cọc)
+                      </span>
+                      <Tag color={liveAdjustments.length > 0 ? "gold" : "default"} style={{ margin: 0 }}>
+                        {liveAdjustments.length > 0
+                          ? `${liveAdjustments.length} mục thay đổi mới`
+                          : "Chưa có thay đổi mới"}
+                      </Tag>
+                    </Space>
+                    <span style={{ fontSize: 12, color: "#8c8c8c" }}>
+                      Công thức: Còn lại mới = Tổng tiền sau điều chỉnh − Đã thanh toán
+                    </span>
+                  </div>
+
+                  {isTotalBelowPaid && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      message="Tổng tiền đơn mới nhỏ hơn số tiền khách đã thanh toán"
+                      description={`Khách đã thanh toán ${confirmedPaidAmount.toLocaleString("vi-VN")}đ. Theo chính sách không hoàn cọc của Studio, tổng giá trị đơn sau điều chỉnh phải lớn hơn hoặc bằng ${confirmedPaidAmount.toLocaleString("vi-VN")}đ.`}
+                    />
+                  )}
+
+                  {liveAdjustments.length > 0 ? (
+                    <div className="adjustment-list">
+                      {liveAdjustments.map((item, idx) => {
+                        const meta = ADJUSTMENT_TYPE_META[item.type] || { color: "default", tag: item.label };
+                        const delta = Number(item.amount_delta || 0);
+                        const deltaColor = delta > 0 ? "#cf1322" : delta < 0 ? "#389e0d" : "#8c8c8c";
+                        return (
+                          <div key={`${item.type}-${idx}`} className="adjustment-row">
+                            <div className="adjustment-row-main">
+                              <div className="adjustment-row-top">
+                                <Tag color={meta.color} style={{ margin: 0, fontWeight: 600 }}>
+                                  {meta.tag}
+                                </Tag>
+                                <span style={{ fontWeight: 600, fontSize: 13, color: "#222" }}>{item.label}</span>
+                              </div>
+                              <div className="adjustment-row-detail">
+                                {item.detail ? (
+                                  item.detail
+                                ) : item.before || item.after ? (
+                                  <>
+                                    <span style={{ color: "#8c8c8c" }}>{item.before || "—"}</span>
+                                    <span style={{ margin: "0 6px", color: "#BFA16A", fontWeight: 700 }}>→</span>
+                                    <strong style={{ color: "#1f1f1f" }}>{item.after || "—"}</strong>
+                                  </>
+                                ) : null}
+                              </div>
+                            </div>
+                            <div className="adjustment-row-delta" style={{ color: deltaColor }}>
+                              {delta !== 0
+                                ? formatSignedCurrencyDelta(delta)
+                                : item.type === "RESCHEDULE_SURCHARGE"
+                                  ? "Miễn phí (0đ)"
+                                  : "0đ"}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12.5, color: "#8c8c8c", marginBottom: 12, fontStyle: "italic" }}>
+                      Khi bạn thêm/bớt gói, đổi địa điểm, thay đổi phụ thu di chuyển, dời lịch hoặc nhập phụ thu dời lịch, các mục phát sinh sẽ tự động liệt kê tách biệt tại đây và đính kèm trong email hợp đồng mới.
+                    </div>
+                  )}
+
+                  <div className="adjustment-finance-strip">
+                    <div className="adjustment-finance-cell">
+                      <div className="adjustment-finance-label">Tổng trước điều chỉnh</div>
+                      <div className="adjustment-finance-value">
+                        {baselineTotalAmount.toLocaleString("vi-VN")}đ
+                      </div>
+                    </div>
+                    <div className="adjustment-finance-cell">
+                      <div className="adjustment-finance-label">
+                        Tổng sau điều chỉnh{" "}
+                        {liveTotalDelta !== 0 && (
+                          <span style={{ color: liveTotalDelta > 0 ? "#cf1322" : "#389e0d", fontWeight: 600 }}>
+                            ({formatSignedCurrencyDelta(liveTotalDelta)})
+                          </span>
+                        )}
+                      </div>
+                      <div className="adjustment-finance-value" style={{ color: "#8B7045" }}>
+                        {liveTotalAmount.toLocaleString("vi-VN")}đ
+                      </div>
+                    </div>
+                    <div className="adjustment-finance-cell">
+                      <div className="adjustment-finance-label">Đã thanh toán (giữ nguyên)</div>
+                      <div className="adjustment-finance-value" style={{ color: "#389e0d" }}>
+                        {confirmedPaidAmount.toLocaleString("vi-VN")}đ
+                      </div>
+                    </div>
+                    <div className="adjustment-finance-cell">
+                      <div className="adjustment-finance-label">Còn lại phải tất toán</div>
+                      <div
+                        className="adjustment-finance-value"
+                        style={{ color: isTotalBelowPaid ? "#ff4d4f" : liveRemainingAmount > 0 ? "#cf1322" : "#389e0d" }}
+                      >
+                        {isTotalBelowPaid ? "Không hợp lệ" : `${liveRemainingAmount.toLocaleString("vi-VN")}đ`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {Array.isArray(booking?.post_confirm_adjustments) && booking.post_confirm_adjustments.length > 0 && (
+                    <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px dashed #e6dccd" }}>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "#666", marginBottom: 8 }}>
+                        Lịch sử phát sinh đã lưu trên đơn ({booking.post_confirm_adjustments.length} mục)
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {booking.post_confirm_adjustments.map((adj, idx) => {
+                          const meta = ADJUSTMENT_TYPE_META[adj.type] || { color: "default", tag: adj.label };
+                          const delta = Number(adj.amount_delta || 0);
+                          return (
+                            <div
+                              key={`${adj.type || "adj"}-${adj.created_at || idx}-${idx}`}
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: 10,
+                                fontSize: 12.5,
+                                padding: "6px 10px",
+                                background: "#fff",
+                                border: "1px solid #f0ebe2",
+                                borderRadius: 6,
+                              }}
+                            >
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <Tag color={meta.color} style={{ marginRight: 6, fontSize: 11 }}>
+                                  {meta.tag}
+                                </Tag>
+                                <span style={{ color: "#333" }}>
+                                  {adj.detail || (adj.before || adj.after ? `${adj.before || "—"} → ${adj.after || "—"}` : adj.label)}
+                                </span>
+                                {adj.created_at && (
+                                  <span style={{ color: "#999", marginLeft: 8, fontSize: 11 }}>
+                                    ({dayjs(adj.created_at).format("HH:mm DD/MM/YYYY")})
+                                  </span>
+                                )}
+                              </div>
+                              {delta !== 0 && (
+                                <strong style={{ color: delta > 0 ? "#cf1322" : "#389e0d", whiteSpace: "nowrap" }}>
+                                  {formatSignedCurrencyDelta(delta)}
+                                </strong>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* GHI CHÚ */}
               <Divider orientation="left" className="form-divider">
@@ -1386,7 +1974,7 @@ export default function AdminOrderDetail() {
                   icon={<SaveOutlined />}
                   onClick={() => saveBookingInfo(false)}
                   loading={savingInfo}
-                  disabled={!isDirty || savingInfo}
+                  disabled={!isDirty || savingInfo || isTotalBelowPaid}
                   className="save-info-btn"
                 >
                   Lưu thay đổi
@@ -1397,6 +1985,7 @@ export default function AdminOrderDetail() {
                   icon={<SaveOutlined />}
                   onClick={handleCreateContract}
                   loading={creatingContract}
+                  disabled={isTotalBelowPaid}
                   className="preview-btn"
                 >
                   {currentStatus === "CONFIRMED"
@@ -1607,7 +2196,7 @@ export default function AdminOrderDetail() {
           }}
           onScheduleUpdated={(updatedBooking) => {
             if (updatedBooking && String(updatedBooking._id) === String(id)) {
-              setBooking(updatedBooking);
+              setBooking((prev) => ({ ...(prev || {}), ...updatedBooking }));
               const sMoment = updatedBooking.start_time ? dayjs(updatedBooking.start_time) : null;
               const eMoment = updatedBooking.end_time ? dayjs(updatedBooking.end_time) : null;
               form.setFieldsValue({

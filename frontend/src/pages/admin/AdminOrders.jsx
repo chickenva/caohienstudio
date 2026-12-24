@@ -451,7 +451,28 @@ export default function AdminOrders() {
       dataIndex: "total_amount",
       key: "total_amount",
       align: "right",
-      render: (amount) => <strong>{(amount || 0).toLocaleString("vi-VN")}đ</strong>,
+      render: (amount, record) => {
+        const hasAdjustments =
+          (Array.isArray(record.post_confirm_adjustments) && record.post_confirm_adjustments.length > 0) ||
+          Number(record.reschedule_surcharge_amount || 0) > 0;
+        const showRemaining =
+          normalizeBookingStatus(record.status) === "CONFIRMED" && Number(record.remaining_amount || 0) > 0;
+        return (
+          <div>
+            <strong>{(amount || 0).toLocaleString("vi-VN")}đ</strong>
+            {showRemaining && (
+              <div style={{ fontSize: 11, color: "#cf1322" }}>
+                Còn lại: {Number(record.remaining_amount || 0).toLocaleString("vi-VN")}đ
+              </div>
+            )}
+            {hasAdjustments && (
+              <Tag color="gold" style={{ marginTop: 3, marginRight: 0, fontSize: 10.5 }}>
+                Có điều chỉnh
+              </Tag>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: "TRẠNG THÁI",
@@ -774,6 +795,65 @@ export default function AdminOrders() {
                 </Descriptions.Item>
               </>
             )}
+            {((selectedBooking.reschedule_reason_type && selectedBooking.reschedule_reason_type !== "NONE") ||
+              Number(selectedBooking.reschedule_surcharge_amount || 0) > 0) && (
+              <Descriptions.Item label="Phụ thu dời lịch">
+                {selectedBooking.reschedule_reason_type === "WEATHER_FORCE_MAJEURE" ? (
+                  <Tag color="green" style={{ margin: 0 }}>
+                    Miễn phí (0đ) — Thời tiết xấu / Bất khả kháng / Do Studio
+                  </Tag>
+                ) : (
+                  <strong>{Number(selectedBooking.reschedule_surcharge_amount || 0).toLocaleString("vi-VN")}đ</strong>
+                )}
+                {selectedBooking.reschedule_reason_note && (
+                  <div style={{ fontSize: 12, color: "#666", marginTop: 4 }}>
+                    Lý do: {selectedBooking.reschedule_reason_note}
+                  </div>
+                )}
+              </Descriptions.Item>
+            )}
+            {Array.isArray(selectedBooking.post_confirm_adjustments) &&
+              selectedBooking.post_confirm_adjustments.length > 0 && (
+                <Descriptions.Item label="Bảng kê phát sinh sau chốt cọc">
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {selectedBooking.post_confirm_adjustments.map((adj, idx) => {
+                      const delta = Number(adj.amount_delta || 0);
+                      const deltaText =
+                        delta > 0
+                          ? `+${delta.toLocaleString("vi-VN")}đ`
+                          : delta < 0
+                            ? `-${Math.abs(delta).toLocaleString("vi-VN")}đ`
+                            : "";
+                      return (
+                        <div
+                          key={`${adj.type || "adj"}-${idx}`}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            gap: 10,
+                            padding: "5px 0",
+                            borderTop: idx === 0 ? "none" : "1px dashed #eee",
+                            fontSize: 13,
+                          }}
+                        >
+                          <div>
+                            <strong>{adj.label}: </strong>
+                            <span>
+                              {adj.detail ||
+                                (adj.before || adj.after ? `${adj.before || "—"} → ${adj.after || "—"}` : "")}
+                            </span>
+                          </div>
+                          {deltaText && (
+                            <strong style={{ color: delta > 0 ? "#cf1322" : "#389e0d", whiteSpace: "nowrap" }}>
+                              {deltaText}
+                            </strong>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </Descriptions.Item>
+              )}
             <Descriptions.Item label="Ghi chú">{selectedBooking.note || "Không có"}</Descriptions.Item>
             <Descriptions.Item label="Tổng tiền">
               <strong style={{ fontSize: 15 }}>{selectedBooking.total_amount?.toLocaleString("vi-VN")}đ</strong>
@@ -879,7 +959,7 @@ export default function AdminOrders() {
               <Text strong>{Number(completeTarget?.total_amount || 0).toLocaleString("vi-VN")}đ</Text>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <Text type="secondary">Đã thanh toán (cọc):</Text>
+              <Text type="secondary">Đã thanh toán:</Text>
               <Text strong style={{ color: "#389e0d" }}>{Number(completeTarget?.paid_amount || 0).toLocaleString("vi-VN")}đ</Text>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between" }}>
@@ -888,6 +968,12 @@ export default function AdminOrders() {
                 {Number(completeTarget?.remaining_amount || 0).toLocaleString("vi-VN")}đ
               </Text>
             </div>
+            {(Number(completeTarget?.reschedule_surcharge_amount || 0) > 0 ||
+              (Array.isArray(completeTarget?.post_confirm_adjustments) && completeTarget.post_confirm_adjustments.length > 0)) && (
+              <div style={{ fontSize: 11.5, color: "#8b7045", marginTop: 6 }}>
+                * Tổng đơn đã bao gồm phụ thu / phát sinh sau khi chốt cọc.
+              </div>
+            )}
           </div>
 
           {Number(completeTarget?.remaining_amount || 0) > 0 ? (

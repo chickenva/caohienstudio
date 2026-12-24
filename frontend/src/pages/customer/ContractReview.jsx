@@ -20,8 +20,15 @@ import {
   PhoneOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
+import dayjs from "dayjs";
 import "../../Home.css";
-import { getStatusConfig, normalizeBookingStatus, formatBookingCode } from "../../utils/bookingStatus";
+import {
+  getStatusConfig,
+  normalizeBookingStatus,
+  formatBookingCode,
+  ADJUSTMENT_TYPE_META,
+  formatSignedCurrencyDelta,
+} from "../../utils/bookingStatus";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
 const PRIMARY_COLOR = "#BFA16A";
@@ -99,12 +106,26 @@ const ContractReview = () => {
 
   if (!booking) return null;
 
-  const totalAmount = booking.total_amount || 0;
+  const totalAmount = Number(booking.total_amount || 0);
   const depositAmount =
     booking.deposit_amount !== undefined && booking.deposit_amount !== null
       ? Number(booking.deposit_amount)
       : Math.round((totalAmount * (booking.deposit_percent || 30)) / 100);
   const isAlreadyConfirmed = ["CONFIRMED", "COMPLETED"].includes(normalizeBookingStatus(booking.status));
+  const paidAmount =
+    booking.paid_amount !== undefined && booking.paid_amount !== null
+      ? Number(booking.paid_amount)
+      : (isAlreadyConfirmed ? depositAmount : 0);
+  const remainingAmount =
+    booking.remaining_amount !== undefined && booking.remaining_amount !== null
+      ? Number(booking.remaining_amount)
+      : Math.max(0, totalAmount - paidAmount);
+  const hasRescheduleInfo =
+    (booking.reschedule_reason_type && booking.reschedule_reason_type !== "NONE") ||
+    Number(booking.reschedule_surcharge_amount || 0) > 0;
+  const adjustments = Array.isArray(booking.post_confirm_adjustments)
+    ? booking.post_confirm_adjustments
+    : [];
   const currentStatus = getStatusConfig(booking.status);
   const bookingCode = formatBookingCode(booking);
   const qrImageSrc = paymentQrUrl || PAYMENT_QR_URL;
@@ -116,6 +137,7 @@ const ContractReview = () => {
     }
   })();
   const isLoggedIn = Boolean(localStorage.getItem("token"));
+  const isAdminRole = ["ADMIN", "SUPER_ADMIN"].includes(storedUser?.role);
 
   return (
     <div style={{ minHeight: "100vh", background: "#FAF7F2", padding: "80px 0 60px" }}>
@@ -226,35 +248,176 @@ const ContractReview = () => {
               />
             )}
 
-            {/* Thông tin tổng tiền & tiền cọc */}
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                background: "rgba(191, 161, 106, 0.08)",
-                border: "1px solid rgba(191, 161, 106, 0.25)",
-                borderRadius: 8,
-                padding: "18px 24px",
-                marginBottom: 28,
-                flexWrap: "wrap",
-                gap: 12,
-              }}
-            >
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 15, color: "#2F2F2F" }}>
-                  Số tiền cọc thanh toán ({booking.deposit_percent || 30}%)
+            {/* Thông tin tài chính đồng bộ 100% với PDF & bảng Payment */}
+            {isAlreadyConfirmed ? (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                  gap: 12,
+                  background: "rgba(191, 161, 106, 0.08)",
+                  border: "1px solid rgba(191, 161, 106, 0.25)",
+                  borderRadius: 8,
+                  padding: "16px 20px",
+                  marginBottom: 22,
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 12.5, color: "#777" }}>Tổng giá trị hợp đồng</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: "#2F2F2F", marginTop: 2 }}>
+                    {formatCurrency(totalAmount)}
+                  </div>
                 </div>
-                <div style={{ fontSize: 13, color: "#777", marginTop: 4 }}>
-                  Tổng giá trị hợp đồng: <strong>{formatCurrency(totalAmount)}</strong>
+                <div>
+                  <div style={{ fontSize: 12.5, color: "#777" }}>Đã thanh toán</div>
+                  <div style={{ fontSize: 20, fontWeight: 700, color: "#389e0d", marginTop: 2 }}>
+                    {formatCurrency(paidAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12.5, color: "#777" }}>Còn lại cần tất toán</div>
+                  <div
+                    style={{
+                      fontSize: 20,
+                      fontWeight: 700,
+                      color: remainingAmount > 0 ? "#cf1322" : "#389e0d",
+                      marginTop: 2,
+                    }}
+                  >
+                    {formatCurrency(remainingAmount)}
+                  </div>
                 </div>
               </div>
-              <div>
-                <span style={{ fontSize: 26, fontWeight: 700, color: PRIMARY_COLOR }}>
-                  {formatCurrency(depositAmount)}
-                </span>
+            ) : (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  background: "rgba(191, 161, 106, 0.08)",
+                  border: "1px solid rgba(191, 161, 106, 0.25)",
+                  borderRadius: 8,
+                  padding: "18px 24px",
+                  marginBottom: 28,
+                  flexWrap: "wrap",
+                  gap: 12,
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 15, color: "#2F2F2F" }}>
+                    Số tiền cọc thanh toán ({booking.deposit_percent || 30}%)
+                  </div>
+                  <div style={{ fontSize: 13, color: "#777", marginTop: 4 }}>
+                    Tổng giá trị hợp đồng: <strong>{formatCurrency(totalAmount)}</strong>
+                  </div>
+                </div>
+                <div>
+                  <span style={{ fontSize: 26, fontWeight: 700, color: PRIMARY_COLOR }}>
+                    {formatCurrency(depositAmount)}
+                  </span>
+                </div>
               </div>
-            </div>
+            )}
+
+            {/* Phụ thu dời lịch & Bảng kê phát sinh sau chốt cọc (nếu có) */}
+            {(hasRescheduleInfo || adjustments.length > 0) && (
+              <div
+                style={{
+                  background: "#FAF7F2",
+                  border: "1px solid #E8DED2",
+                  borderRadius: 10,
+                  padding: "16px 20px",
+                  marginBottom: 24,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginBottom: 10,
+                  }}
+                >
+                  <strong style={{ fontSize: 14.5, color: "#1f1f1f" }}>
+                    Bảng kê phát sinh & điều chỉnh sau khi chốt lịch
+                  </strong>
+                  {hasRescheduleInfo && (
+                    booking.reschedule_reason_type === "WEATHER_FORCE_MAJEURE" ? (
+                      <Tag color="green" style={{ margin: 0 }}>
+                        Dời lịch miễn phí (0đ) — Thời tiết / Bất khả kháng / Do Studio
+                      </Tag>
+                    ) : (
+                      <Tag color="gold" style={{ margin: 0 }}>
+                        Phụ thu dời lịch: {formatCurrency(booking.reschedule_surcharge_amount || 0)}
+                      </Tag>
+                    )
+                  )}
+                </div>
+
+                {hasRescheduleInfo && booking.reschedule_reason_note && (
+                  <div style={{ fontSize: 12.5, color: "#666", marginBottom: 10 }}>
+                    Lý do dời lịch: <em>{booking.reschedule_reason_note}</em>
+                  </div>
+                )}
+
+                {adjustments.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {adjustments.map((adj, idx) => {
+                      const meta = ADJUSTMENT_TYPE_META[adj.type] || { color: "default", tag: adj.label };
+                      const delta = Number(adj.amount_delta || 0);
+                      const deltaColor = delta > 0 ? "#cf1322" : delta < 0 ? "#389e0d" : "#8c8c8c";
+                      return (
+                        <div
+                          key={`${adj.type || "adj"}-${adj.created_at || idx}-${idx}`}
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "flex-start",
+                            gap: 12,
+                            padding: "8px 12px",
+                            background: "#fff",
+                            border: "1px solid #EFEAE2",
+                            borderRadius: 8,
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 2 }}>
+                              <Tag color={meta.color} style={{ margin: 0 }}>{meta.tag}</Tag>
+                              <strong style={{ fontSize: 13, color: "#222" }}>{adj.label}</strong>
+                              {adj.created_at && (
+                                <span style={{ fontSize: 11, color: "#999" }}>
+                                  · {dayjs(adj.created_at).format("HH:mm DD/MM/YYYY")}
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 12.5, color: "#555" }}>
+                              {adj.detail ? (
+                                adj.detail
+                              ) : adj.before || adj.after ? (
+                                <>
+                                  <span style={{ color: "#8c8c8c" }}>{adj.before || "—"}</span>
+                                  <span style={{ margin: "0 6px", color: PRIMARY_COLOR, fontWeight: 700 }}>→</span>
+                                  <strong style={{ color: "#1f1f1f" }}>{adj.after || "—"}</strong>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+                          <strong style={{ color: deltaColor, whiteSpace: "nowrap", fontSize: 13 }}>
+                            {delta !== 0
+                              ? formatSignedCurrencyDelta(delta)
+                              : adj.type === "RESCHEDULE_SURCHARGE"
+                                ? "Miễn phí (0đ)"
+                                : "0đ"}
+                          </strong>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* ĐÃ XÁC NHẬN CỌC */}
             {isAlreadyConfirmed ? (
@@ -264,14 +427,15 @@ const ContractReview = () => {
                   Hợp đồng đã được xác nhận giữ lịch!
                 </h2>
                 <p style={{ color: "#666", lineHeight: 1.8, marginBottom: 20 }}>
-                  Cao Hiển Studio đã ghi nhận khoản tiền cọc và xác nhận lịch chụp của bạn.
+                  Cao Hiển Studio đã ghi nhận khoản đã thanh toán ({formatCurrency(paidAmount)}) và xác nhận lịch chụp của bạn.
+                  {remainingAmount > 0 && ` Phần còn lại (${formatCurrency(remainingAmount)}) sẽ thanh toán khi bàn giao sản phẩm.`}
                 </p>
                 <Button
                   type="primary"
                   size="large"
                   onClick={() =>
                     navigate(
-                      isLoggedIn && storedUser?.role === "ADMIN"
+                      isLoggedIn && isAdminRole
                         ? "/admin/orders"
                         : isLoggedIn
                           ? "/customer/my-bookings"
@@ -280,7 +444,7 @@ const ContractReview = () => {
                   }
                   style={{ background: "#2F2F2F", borderColor: "#2F2F2F", borderRadius: 8 }}
                 >
-                  {isLoggedIn && storedUser?.role === "ADMIN"
+                  {isLoggedIn && isAdminRole
                     ? "Về quản lý đơn đặt lịch"
                     : isLoggedIn
                       ? "Xem đơn hàng của tôi"

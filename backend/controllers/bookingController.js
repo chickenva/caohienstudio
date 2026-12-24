@@ -206,6 +206,45 @@ const buildBookingResponse = async (booking, options = {}) => {
   return result;
 };
 
+// Gắn số tiền đã thanh toán thực tế (paid_amount) vào object booking khi sinh PDF cho đơn CONFIRMED / COMPLETED
+// để PDF luôn hiển thị đúng khoản đã cọc/đã thu và số tiền còn lại khớp 100% với bảng Payment.
+const attachActualPaidForContract = async (booking) => {
+  if (!booking || !["CONFIRMED", "COMPLETED"].includes(booking.status)) return booking;
+  const paymentSummary = await buildBookingPaymentSummary(booking);
+  const plain = typeof booking.toObject === "function" ? booking.toObject() : { ...booking };
+  return {
+    ...plain,
+    paid_amount: paymentSummary.paid_amount,
+  };
+};
+
+const VALID_RESCHEDULE_REASON_TYPES = ["NONE", "WEATHER_FORCE_MAJEURE", "CUSTOMER_REQUEST"];
+const VALID_ADJUSTMENT_TYPES = new Set([
+  "SERVICE_ADDED",
+  "SERVICE_REMOVED",
+  "LOCATION_CHANGED",
+  "TRAVEL_SURCHARGE",
+  "SCHEDULE_CHANGED",
+  "RESCHEDULE_SURCHARGE",
+  "TOTAL_ADJUSTED",
+  "CONTRACT_NOTE",
+]);
+
+const sanitizeAdjustmentsInput = (items) => {
+  if (!Array.isArray(items)) return [];
+  return items
+    .filter((item) => item && typeof item.label === "string" && item.label.trim())
+    .slice(0, 15)
+    .map((item) => ({
+      type: VALID_ADJUSTMENT_TYPES.has(item.type) ? item.type : "TOTAL_ADJUSTED",
+      label: String(item.label).trim(),
+      detail: String(item.detail ?? "").trim(),
+      before: String(item.before ?? "").trim(),
+      after: String(item.after ?? "").trim(),
+      amount_delta: Number.isFinite(Number(item.amount_delta)) ? Number(item.amount_delta) : 0,
+    }));
+};
+
 // Chuyển các đơn PENDING quá hạn sang CANCELED và payment PENDING sang EXPIRED.
 // (Chỉ dùng cho luồng legacy PENDING)
 const markExpiredPendingBookings = async (customerId = null) => {
@@ -1026,8 +1065,21 @@ exports.getContractByToken = async (req, res) => {
       return res.status(400).json({ message: "Đơn đặt lịch này đã bị hủy" });
     }
 
+    const paymentSummary = await buildBookingPaymentSummary(booking);
     const bookingObj = booking.toObject();
     bookingObj.customer_id = getBookingCustomer(booking);
+    bookingObj.total_amount = paymentSummary.total_amount;
+    bookingObj.paid_amount = paymentSummary.paid_amount;
+    bookingObj.remaining_amount = paymentSummary.remaining_amount;
+    bookingObj.payment_status_text = paymentSummary.payment_status_text;
+    bookingObj.latest_payment = paymentSummary.latest_payment
+      ? {
+          payment_method: paymentSummary.latest_payment.payment_method,
+          paid_at: paymentSummary.latest_payment.paid_at,
+          amount: paymentSummary.latest_payment.amount,
+          status: paymentSummary.latest_payment.status,
+        }
+      : null;
     delete bookingObj.contract_token;
 
     // Lấy QR thanh toán mặc định của Studio từ DB (do Admin upload trong Cài đặt)
@@ -1091,7 +1143,8 @@ exports.getContractPdfByToken = async (req, res) => {
     }
 
     if (!pdfBuffer) {
-      const generated = await generateBookingContractPdf(booking);
+      const contractDoc = await attachActualPaidForContract(booking);
+      const generated = await generateBookingContractPdf(contractDoc);
       pdfBuffer = generated.buffer;
       const bookingCode = String(booking._id).slice(-8).toUpperCase();
       const generatedFileName = booking.contract_original_name || `Hop-dong-${bookingCode}.pdf`;
@@ -1715,6 +1768,9 @@ exports.updateBookingInfo = async (req, res) => {
       travel_pricing_source,
       travel_destination_id,
       travel_destination_coordinates,
+      reschedule_reason_type,
+      reschedule_reason_note,
+      reschedule_surcharge_amount,
       contract_note,
       contract_type,
       // Thông tin khách hàng
@@ -1724,7 +1780,9 @@ exports.updateBookingInfo = async (req, res) => {
     } = req.body;
 
     const booking = await Booking.findById(id)
-      .populate("original_service_ids", "name base_price").populate("service_id", "name base_price");
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name base_price")
+      .populate("extra_service_ids", "name base_price");
 
     if (!booking) {
       return res.status(404).json({ message: "Không tìm thấy đơn đặt lịch" });
@@ -1737,6 +1795,30 @@ exports.updateBookingInfo = async (req, res) => {
         message: `Không thể chỉnh sửa đơn ở trạng thái "${booking.status}".`,
       });
     }
+
+    // Lưu snapshot trước chỉnh sửa để lập Bảng kê phát sinh chi tiết cho đơn CONFIRMED
+    const isConfirmedEdit = booking.status === "CONFIRMED";
+    const oldServicesList = [
+      ...(booking.original_service_ids?.length ? booking.original_service_ids : (booking.service_id ? [booking.service_id] : [])),
+      ...(booking.extra_service_ids || []),
+    ].filter(Boolean);
+    const oldServicesMap = new Map();
+    oldServicesList.forEach((svc) => {
+      const sid = String(svc?._id || svc || "");
+      if (sid && !oldServicesMap.has(sid)) {
+        oldServicesMap.set(sid, {
+          name: typeof svc === "object" ? (svc.name || "Gói dịch vụ") : "Gói dịch vụ",
+          base_price: typeof svc === "object" ? Number(svc.base_price || 0) : 0,
+        });
+      }
+    });
+    const oldDateDisplay = booking.start_time ? moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY") : "";
+    const oldSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+    const oldLocation = String(booking.location || "").trim();
+    const oldTravelSurcharge = Number(booking.travel_surcharge_amount || 0);
+    const oldRescheduleReasonType = booking.reschedule_reason_type || "NONE";
+    const oldRescheduleSurcharge = Number(booking.reschedule_surcharge_amount || 0);
+    const oldContractNote = String(booking.contract_note || "").trim();
 
     if (contract_type !== undefined) {
       const requestedType = String(contract_type || "").trim().toLowerCase();
@@ -1917,6 +1999,31 @@ exports.updateBookingInfo = async (req, res) => {
       }
     }
 
+    // Cập nhật lý do dời lịch & phụ thu dời lịch (chỉ tính phụ thu khi CUSTOMER_REQUEST; miễn phí 0đ với Thời tiết/Bất khả kháng/Studio)
+    if (reschedule_reason_type !== undefined) {
+      const normalizedReasonType = String(reschedule_reason_type || "NONE").trim().toUpperCase();
+      if (!VALID_RESCHEDULE_REASON_TYPES.includes(normalizedReasonType)) {
+        return res.status(400).json({ message: "Loại lý do dời lịch không hợp lệ." });
+      }
+      booking.reschedule_reason_type = normalizedReasonType;
+      if (normalizedReasonType !== "CUSTOMER_REQUEST") {
+        booking.reschedule_surcharge_amount = 0;
+      }
+      autoRecalcTotal = true;
+    }
+    if (reschedule_reason_note !== undefined) {
+      booking.reschedule_reason_note = String(reschedule_reason_note || "").trim();
+    }
+    if (reschedule_surcharge_amount !== undefined && reschedule_surcharge_amount !== null) {
+      const rAmount = Number(reschedule_surcharge_amount);
+      if (!Number.isFinite(rAmount) || rAmount < 0) {
+        return res.status(400).json({ message: "Phụ thu dời lịch không hợp lệ." });
+      }
+      booking.reschedule_surcharge_amount =
+        (booking.reschedule_reason_type || "NONE") === "CUSTOMER_REQUEST" ? rAmount : 0;
+      autoRecalcTotal = true;
+    }
+
     // Cập nhật tài chính
     const previousTotalAmount = Number(booking.total_amount || 0);
     let newTotalAmount = previousTotalAmount;
@@ -1927,7 +2034,6 @@ exports.updateBookingInfo = async (req, res) => {
       if (!Number.isFinite(newTotalAmount) || newTotalAmount < 0) {
         return res.status(400).json({ message: "Tổng tiền không hợp lệ" });
       }
-      booking.total_amount = newTotalAmount;
       totalAmountChanged = newTotalAmount !== previousTotalAmount;
       autoRecalcTotal = false;
     } else if (autoRecalcTotal) {
@@ -1942,10 +2048,29 @@ exports.updateBookingInfo = async (req, res) => {
         const addons = await Service.find({ _id: { $in: booking.extra_service_ids } });
         addonPrice = addons.reduce((sum, s) => sum + Number(s.base_price || 0), 0);
       }
-      newTotalAmount = mainPrice + addonPrice + Number(booking.travel_surcharge_amount || 0);
-      booking.total_amount = newTotalAmount;
+      newTotalAmount =
+        mainPrice +
+        addonPrice +
+        Number(booking.travel_surcharge_amount || 0) +
+        Number(booking.reschedule_surcharge_amount || 0);
       totalAmountChanged = newTotalAmount !== previousTotalAmount;
     }
+
+    // Chặn hạ tổng tiền thấp hơn số tiền khách đã thanh toán thực tế với đơn CONFIRMED (chính sách cọc không hoàn)
+    let confirmedPaidAmount = 0;
+    if (isConfirmedEdit) {
+      const prePaymentSummary = await buildBookingPaymentSummary(booking);
+      confirmedPaidAmount = prePaymentSummary.paid_amount;
+      if (confirmedPaidAmount > 0 && newTotalAmount < confirmedPaidAmount) {
+        return res.status(400).json({
+          message: `Tổng tiền đơn mới (${newTotalAmount.toLocaleString("vi-VN")}đ) không được nhỏ hơn số tiền khách đã thanh toán (${confirmedPaidAmount.toLocaleString("vi-VN")}đ).`,
+          code: "TOTAL_LESS_THAN_PAID",
+          paid_amount: confirmedPaidAmount,
+        });
+      }
+    }
+
+    booking.total_amount = newTotalAmount;
 
     // Cập nhật tiền cọc & đồng bộ tỷ lệ cọc (%) thực tế
     // Lưu ý: Với đơn đã CONFIRMED (đã nhận cọc), không tự ghi đè deposit_amount khi tổng tiền thay đổi trừ khi Admin nhập tay.
@@ -1959,7 +2084,7 @@ exports.updateBookingInfo = async (req, res) => {
         ? Math.min(100, Math.max(0, Math.round((amt / newTotalAmount) * 100)))
         : 30;
     } else if (autoRecalcTotal || totalAmountChanged) {
-      if (booking.status === "CONFIRMED") {
+      if (isConfirmedEdit) {
         booking.deposit_percent = newTotalAmount > 0
           ? Math.min(100, Math.max(0, Math.round((Number(booking.deposit_amount || 0) / newTotalAmount) * 100)))
           : 30;
@@ -1971,6 +2096,170 @@ exports.updateBookingInfo = async (req, res) => {
     }
     if (Number(booking.deposit_amount || 0) > Number(booking.total_amount || 0)) {
       return res.status(400).json({ message: "Tiền cọc không được lớn hơn tổng tiền đơn" });
+    }
+
+    // Lập Bảng kê phát sinh tự động cho đơn CONFIRMED (thêm/bớt gói, đổi địa điểm, phụ thu di chuyển, dời lịch, phụ thu dời lịch)
+    const latestAdjustments = [];
+    if (isConfirmedEdit) {
+      const nowAdj = new Date();
+      const newMainIds = [...new Set([
+        ...(booking.original_service_ids || []),
+        booking.service_id,
+      ].map((item) => String(item?._id || item || "")).filter(Boolean))];
+      const newAddonIds = [...new Set(
+        (booking.extra_service_ids || []).map((item) => String(item?._id || item || "")).filter((sid) => sid && !newMainIds.includes(sid)),
+      )];
+      const allNewIds = [...new Set([...newMainIds, ...newAddonIds])];
+
+      let newServicesLookup = new Map(oldServicesMap);
+      const unknownNewIds = allNewIds.filter((sid) => !newServicesLookup.has(sid));
+      if (unknownNewIds.length > 0) {
+        const fetchedSvcs = await Service.find({ _id: { $in: unknownNewIds } }).select("name base_price");
+        fetchedSvcs.forEach((s) => {
+          newServicesLookup.set(String(s._id), { name: s.name || "Gói dịch vụ", base_price: Number(s.base_price || 0) });
+        });
+      }
+
+      let trackedMoneyDelta = 0;
+
+      // 1. Gói thêm mới
+      allNewIds.forEach((sid) => {
+        if (!oldServicesMap.has(sid)) {
+          const info = newServicesLookup.get(sid) || { name: "Gói dịch vụ", base_price: 0 };
+          trackedMoneyDelta += info.base_price;
+          latestAdjustments.push({
+            type: "SERVICE_ADDED",
+            label: "Thêm gói dịch vụ",
+            detail: `+ ${info.name}`,
+            before: "",
+            after: info.name,
+            amount_delta: info.base_price,
+            created_at: nowAdj,
+          });
+        }
+      });
+
+      // 2. Gói bớt đi
+      oldServicesMap.forEach((info, sid) => {
+        if (!allNewIds.includes(sid)) {
+          trackedMoneyDelta -= info.base_price;
+          latestAdjustments.push({
+            type: "SERVICE_REMOVED",
+            label: "Bớt gói dịch vụ",
+            detail: `- ${info.name}`,
+            before: info.name,
+            after: "",
+            amount_delta: -info.base_price,
+            created_at: nowAdj,
+          });
+        }
+      });
+
+      // 3. Dời ngày / buổi chụp
+      const newDateDisplay = booking.start_time ? moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY") : "";
+      const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+      if (oldDateDisplay !== newDateDisplay || oldSessionDisplay !== newSessionDisplay) {
+        booking.reschedule_count = Number(booking.reschedule_count || 0) + 1;
+        latestAdjustments.push({
+          type: "SCHEDULE_CHANGED",
+          label: "Dời lịch chụp",
+          detail: "",
+          before: `${oldDateDisplay} · ${oldSessionDisplay}`,
+          after: `${newDateDisplay} · ${newSessionDisplay}`,
+          amount_delta: 0,
+          created_at: nowAdj,
+        });
+      }
+
+      // 4. Đổi địa điểm
+      const newLocationTrimmed = String(booking.location || "").trim();
+      if (oldLocation !== newLocationTrimmed) {
+        latestAdjustments.push({
+          type: "LOCATION_CHANGED",
+          label: "Đổi địa điểm",
+          detail: "",
+          before: oldLocation || "Chưa có",
+          after: newLocationTrimmed || "Chưa có",
+          amount_delta: 0,
+          created_at: nowAdj,
+        });
+      }
+
+      // 5. Thay đổi phụ thu di chuyển
+      const newTravelSurcharge = Number(booking.travel_surcharge_amount || 0);
+      if (oldTravelSurcharge !== newTravelSurcharge) {
+        const travelDelta = newTravelSurcharge - oldTravelSurcharge;
+        trackedMoneyDelta += travelDelta;
+        latestAdjustments.push({
+          type: "TRAVEL_SURCHARGE",
+          label: "Phụ thu di chuyển",
+          detail: "",
+          before: `${oldTravelSurcharge.toLocaleString("vi-VN")}đ`,
+          after: `${newTravelSurcharge.toLocaleString("vi-VN")}đ`,
+          amount_delta: travelDelta,
+          created_at: nowAdj,
+        });
+      }
+
+      // 6. Phụ thu dời lịch / miễn phí do thời tiết - bất khả kháng - Studio
+      const newRescheduleReasonType = booking.reschedule_reason_type || "NONE";
+      const newRescheduleSurcharge = Number(booking.reschedule_surcharge_amount || 0);
+      if (oldRescheduleReasonType !== newRescheduleReasonType || oldRescheduleSurcharge !== newRescheduleSurcharge) {
+        const reschedDelta = newRescheduleSurcharge - oldRescheduleSurcharge;
+        trackedMoneyDelta += reschedDelta;
+        const reasonNotePart = booking.reschedule_reason_note ? ` (${booking.reschedule_reason_note})` : "";
+        const detailText =
+          newRescheduleReasonType === "WEATHER_FORCE_MAJEURE"
+            ? `Miễn phí (0đ) — Thời tiết xấu / Bất khả kháng / Do Studio${reasonNotePart}`
+            : newRescheduleReasonType === "CUSTOMER_REQUEST"
+              ? `Do khách hàng yêu cầu: ${newRescheduleSurcharge.toLocaleString("vi-VN")}đ${reasonNotePart}`
+              : "Không áp dụng (0đ)";
+        latestAdjustments.push({
+          type: "RESCHEDULE_SURCHARGE",
+          label: "Phụ thu dời lịch",
+          detail: detailText,
+          before: `${oldRescheduleSurcharge.toLocaleString("vi-VN")}đ`,
+          after: `${newRescheduleSurcharge.toLocaleString("vi-VN")}đ`,
+          amount_delta: reschedDelta,
+          created_at: nowAdj,
+        });
+      }
+
+      // 7. Điều chỉnh tổng tiền thủ công (nếu có phần chênh lệch ngoài các mục trên)
+      const totalDelta = newTotalAmount - previousTotalAmount;
+      const manualExtraDelta = totalDelta - trackedMoneyDelta;
+      if (manualExtraDelta !== 0) {
+        latestAdjustments.push({
+          type: "TOTAL_ADJUSTED",
+          label: "Điều chỉnh tổng đơn",
+          detail: manualExtraDelta > 0 ? "Phát sinh điều chỉnh bổ sung" : "Giảm trừ điều chỉnh đơn",
+          before: `${previousTotalAmount.toLocaleString("vi-VN")}đ`,
+          after: `${newTotalAmount.toLocaleString("vi-VN")}đ`,
+          amount_delta: manualExtraDelta,
+          created_at: nowAdj,
+        });
+      }
+
+      // 8. Điều khoản hợp đồng
+      const newContractNoteTrimmed = String(booking.contract_note || "").trim();
+      if (oldContractNote !== newContractNoteTrimmed) {
+        latestAdjustments.push({
+          type: "CONTRACT_NOTE",
+          label: "Điều khoản hợp đồng",
+          detail: "",
+          before: oldContractNote || "Không có",
+          after: newContractNoteTrimmed || "Không có",
+          amount_delta: 0,
+          created_at: nowAdj,
+        });
+      }
+
+      if (latestAdjustments.length > 0) {
+        if (!Array.isArray(booking.post_confirm_adjustments)) {
+          booking.post_confirm_adjustments = [];
+        }
+        booking.post_confirm_adjustments.push(...latestAdjustments);
+      }
     }
 
     // Chỉ chặn cứng nếu client truyền cờ strict_conflict_check, còn mặc định cho phép Admin lưu và quản lý trên Thời khóa biểu
@@ -2016,7 +2305,8 @@ exports.updateBookingInfo = async (req, res) => {
       (booking.contract_token || booking.contract_file_url || ["WAITING_PAYMENT", "CONTRACT_SENT", "CONFIRMED"].includes(booking.status))
     ) {
       try {
-        const generated = await generateBookingContractPdf(populatedBooking);
+        const contractDoc = await attachActualPaidForContract(populatedBooking);
+        const generated = await generateBookingContractPdf(contractDoc);
         const bookingCode = String(booking._id).slice(-8).toUpperCase();
         const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
         const fileName = `Hop-dong-${bookingCode}.pdf`;
@@ -2033,9 +2323,14 @@ exports.updateBookingInfo = async (req, res) => {
       }
     }
 
+    const responseBooking = isConfirmedEdit
+      ? await buildBookingResponse(populatedBooking, { includePayments: true })
+      : populatedBooking;
+
     return res.status(200).json({
       message: "Cập nhật thông tin đơn thành công",
-      booking: populatedBooking,
+      booking: responseBooking,
+      ...(latestAdjustments.length > 0 ? { latest_adjustments: latestAdjustments } : {}),
     });
   } catch (error) {
     console.error("Update booking info error:", error);
@@ -2448,6 +2743,9 @@ exports.rescheduleBooking = async (req, res) => {
       note,
       contract_note,
       reschedule_reason,
+      reschedule_reason_type,
+      reschedule_reason_note,
+      reschedule_surcharge_amount,
     } = req.body;
 
     const booking = await Booking.findById(id)
@@ -2501,11 +2799,44 @@ exports.rescheduleBooking = async (req, res) => {
       });
     }
 
-    // Lưu thông tin lịch cũ trước khi cập nhật (dùng để tổng hợp diff cho email thông báo)
+    // Lưu thông tin lịch cũ trước khi cập nhật (dùng để tổng hợp bảng kê phát sinh cho email thông báo)
     const oldDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
     const oldSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
     const oldLocation = booking.location || "";
     const oldContractNote = String(booking.contract_note || "").trim();
+    const oldRescheduleReasonType = booking.reschedule_reason_type || "NONE";
+    const oldRescheduleSurcharge = Number(booking.reschedule_surcharge_amount || 0);
+
+    // Phân loại lý do dời lịch & tính phụ thu dời lịch (Thời tiết/Bất khả kháng/Studio -> 0đ; Do khách -> phụ thu Admin nhập)
+    const normalizedReasonType = reschedule_reason_type
+      ? String(reschedule_reason_type).trim().toUpperCase()
+      : (oldRescheduleReasonType !== "NONE" ? oldRescheduleReasonType : "WEATHER_FORCE_MAJEURE");
+    if (!VALID_RESCHEDULE_REASON_TYPES.includes(normalizedReasonType)) {
+      return res.status(400).json({ message: "Loại lý do dời lịch không hợp lệ." });
+    }
+
+    let nextRescheduleSurcharge = oldRescheduleSurcharge;
+    if (normalizedReasonType !== "CUSTOMER_REQUEST") {
+      nextRescheduleSurcharge = 0;
+    } else if (reschedule_surcharge_amount !== undefined && reschedule_surcharge_amount !== null) {
+      const parsedSurcharge = Number(reschedule_surcharge_amount);
+      if (!Number.isFinite(parsedSurcharge) || parsedSurcharge < 0) {
+        return res.status(400).json({ message: "Phụ thu dời lịch không hợp lệ." });
+      }
+      nextRescheduleSurcharge = parsedSurcharge;
+    }
+
+    const rescheduleDelta = nextRescheduleSurcharge - oldRescheduleSurcharge;
+    const nextTotalAmount = Number(booking.total_amount || 0) + rescheduleDelta;
+
+    const paymentSummary = await buildBookingPaymentSummary(booking);
+    if (paymentSummary.paid_amount > 0 && nextTotalAmount < paymentSummary.paid_amount) {
+      return res.status(400).json({
+        message: `Tổng tiền đơn mới (${nextTotalAmount.toLocaleString("vi-VN")}đ) không được nhỏ hơn số tiền khách đã thanh toán (${paymentSummary.paid_amount.toLocaleString("vi-VN")}đ).`,
+        code: "TOTAL_LESS_THAN_PAID",
+        paid_amount: paymentSummary.paid_amount,
+      });
+    }
 
     // Cập nhật lịch
     booking.start_time = startDate;
@@ -2523,6 +2854,16 @@ exports.rescheduleBooking = async (req, res) => {
       booking.location = location.trim();
     }
 
+    // Cập nhật lý do & phụ thu dời lịch + tổng tiền mới (bảo toàn tiền cọc đã thanh toán)
+    booking.reschedule_reason_type = normalizedReasonType;
+    const effectiveReasonNote = String(reschedule_reason_note ?? reschedule_reason ?? booking.reschedule_reason_note ?? "").trim();
+    booking.reschedule_reason_note = effectiveReasonNote;
+    booking.reschedule_surcharge_amount = nextRescheduleSurcharge;
+    booking.total_amount = nextTotalAmount;
+    booking.deposit_percent = nextTotalAmount > 0
+      ? Math.min(100, Math.max(0, Math.round((Number(booking.deposit_amount || 0) / nextTotalAmount) * 100)))
+      : 30;
+
     // Cập nhật ghi chú nếu có
     if (note !== undefined) booking.note = String(note || "").trim();
     if (contract_note !== undefined) booking.contract_note = String(contract_note || "").trim();
@@ -2531,6 +2872,69 @@ exports.rescheduleBooking = async (req, res) => {
     if (!booking.contract_token) {
       booking.contract_token = crypto.randomBytes(32).toString("hex");
     }
+
+    // Tổng hợp bảng kê phát sinh khi dời lịch
+    const nowAdj = new Date();
+    const newDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
+    const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+    const newLocation = booking.location || "";
+    const newContractNote = String(booking.contract_note || "").trim();
+    const adjustments = [];
+
+    if (oldDateDisplay !== newDateDisplay || oldSessionDisplay !== newSessionDisplay) {
+      booking.reschedule_count = Number(booking.reschedule_count || 0) + 1;
+      adjustments.push({
+        type: "SCHEDULE_CHANGED",
+        label: "Dời lịch chụp",
+        detail: "",
+        before: `${oldDateDisplay} · ${oldSessionDisplay}`,
+        after: `${newDateDisplay} · ${newSessionDisplay}`,
+        amount_delta: 0,
+        created_at: nowAdj,
+      });
+    }
+    if (oldLocation !== newLocation) {
+      adjustments.push({
+        type: "LOCATION_CHANGED",
+        label: "Đổi địa điểm",
+        detail: "",
+        before: oldLocation || "Chưa có",
+        after: newLocation || "Chưa có",
+        amount_delta: 0,
+        created_at: nowAdj,
+      });
+    }
+    const reasonNotePart = effectiveReasonNote ? ` (${effectiveReasonNote})` : "";
+    adjustments.push({
+      type: "RESCHEDULE_SURCHARGE",
+      label: "Phụ thu dời lịch",
+      detail:
+        normalizedReasonType === "WEATHER_FORCE_MAJEURE"
+          ? `Miễn phí (0đ) — Thời tiết xấu / Bất khả kháng / Do Studio${reasonNotePart}`
+          : normalizedReasonType === "CUSTOMER_REQUEST"
+            ? `Do khách hàng yêu cầu: ${nextRescheduleSurcharge.toLocaleString("vi-VN")}đ${reasonNotePart}`
+            : "Không áp dụng (0đ)",
+      before: `${oldRescheduleSurcharge.toLocaleString("vi-VN")}đ`,
+      after: `${nextRescheduleSurcharge.toLocaleString("vi-VN")}đ`,
+      amount_delta: rescheduleDelta,
+      created_at: nowAdj,
+    });
+    if (oldContractNote !== newContractNote) {
+      adjustments.push({
+        type: "CONTRACT_NOTE",
+        label: "Điều khoản hợp đồng",
+        detail: "",
+        before: oldContractNote || "Không có",
+        after: newContractNote || "Không có",
+        amount_delta: 0,
+        created_at: nowAdj,
+      });
+    }
+
+    if (!Array.isArray(booking.post_confirm_adjustments)) {
+      booking.post_confirm_adjustments = [];
+    }
+    booking.post_confirm_adjustments.push(...adjustments);
 
     // Trạng thái VẪN GIỮ CONFIRMED — không đổi
     await booking.save();
@@ -2541,14 +2945,15 @@ exports.rescheduleBooking = async (req, res) => {
     // Sinh lại QR code
     const qrCodeDataUrl = await generateQrDataUrl(contractLink);
 
-    // Sinh lại PDF từ template hiện hành để đồng nhất nội dung hợp đồng.
+    // Sinh lại PDF từ template hiện hành để đồng nhất nội dung hợp đồng (gắn paid_amount thực tế).
     try {
       const contractBooking = await Booking.findById(booking._id)
         .populate("customer_id", "full_name email phone")
         .populate("original_service_ids", "name base_price")
         .populate("service_id", "name base_price")
         .populate("extra_service_ids", "name base_price");
-      const generated = await generateBookingContractPdf(contractBooking);
+      const contractDoc = await attachActualPaidForContract(contractBooking);
+      const generated = await generateBookingContractPdf(contractDoc);
       const uploaded = await uploadBookingContractPdf(generated.buffer, String(booking._id).slice(-8).toUpperCase());
       booking.contract_file_url = uploaded.secure_url;
       booking.contract_original_name = `Hop-dong-${String(booking._id).slice(-8).toUpperCase()}.pdf`;
@@ -2567,29 +2972,6 @@ exports.rescheduleBooking = async (req, res) => {
       .populate("extra_service_ids", "name base_price")
       .populate("assigned_staff_ids", "full_name email");
 
-    // Tổng hợp danh sách nội dung thay đổi và gửi email cập nhật đơn + hợp đồng mới (có QR inline & tài chính thực tế)
-    const newDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
-    const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
-    const newLocation = booking.location || "";
-    const newContractNote = String(booking.contract_note || "").trim();
-    const changes = [];
-    if (oldDateDisplay !== newDateDisplay) {
-      changes.push({ label: "Ngày chụp", before: oldDateDisplay, after: newDateDisplay });
-    }
-    if (oldSessionDisplay !== newSessionDisplay) {
-      changes.push({ label: "Buổi / Giờ chụp", before: oldSessionDisplay, after: newSessionDisplay });
-    }
-    if (oldLocation !== newLocation) {
-      changes.push({ label: "Địa điểm", before: oldLocation || "Chưa có", after: newLocation || "Chưa có" });
-    }
-    if (oldContractNote !== newContractNote) {
-      changes.push({ label: "Điều khoản hợp đồng", before: oldContractNote || "Không có", after: newContractNote || "Không có" });
-    }
-    if (reschedule_reason && String(reschedule_reason).trim()) {
-      changes.push({ label: "Lý do dời lịch", before: "Theo lịch cũ", after: String(reschedule_reason).trim() });
-    }
-
-    const paymentSummary = await buildBookingPaymentSummary(booking);
     const emailNotification = await mailService.sendBookingUpdatedContractEmail(
       populatedBooking || booking,
       getBookingCustomer(populatedBooking || booking),
@@ -2598,7 +2980,7 @@ exports.rescheduleBooking = async (req, res) => {
         pdfUrl: pdfDownloadUrl,
         qrCodeDataUrl,
         paidAmount: paymentSummary.paid_amount,
-        changes,
+        adjustments,
       },
     );
 
@@ -2660,7 +3042,8 @@ exports.generateContractPdfFromTemplate = async (req, res) => {
       });
     }
 
-    const generated = await generateBookingContractPdf(booking, req.body || {});
+    const contractDoc = await attachActualPaidForContract(booking);
+    const generated = await generateBookingContractPdf(contractDoc, req.body || {});
     const bookingCode = String(booking._id).slice(-8).toUpperCase();
     const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
     const fileName = `Hop-dong-${bookingCode}.pdf`;
@@ -2694,7 +3077,8 @@ exports.previewContractPdfFromTemplate = async (req, res) => {
     if (!["REQUESTED", "CONTRACT_SENT", "WAITING_PAYMENT", "CONFIRMED", "IN_PROGRESS"].includes(booking.status)) {
       return res.status(400).json({ message: "Đơn không ở trạng thái có thể xem trước hợp đồng." });
     }
-    const generated = await generateBookingContractPdf(booking, req.body || {});
+    const contractDoc = await attachActualPaidForContract(booking);
+    const generated = await generateBookingContractPdf(contractDoc, req.body || {});
 
     res.set("Content-Type", "application/pdf");
     res.set("Content-Disposition", "inline; filename=contract-preview.pdf");
@@ -2854,7 +3238,8 @@ exports.getBookingForContractEditor = async (req, res) => {
     if (!["REQUESTED", "WAITING_PAYMENT", "CONTRACT_SENT", "CONFIRMED"].includes(booking.status)) {
       return res.status(400).json({ message: "Đơn không ở trạng thái có thể chỉnh sửa hợp đồng." });
     }
-    return res.json(booking);
+    const enriched = await buildBookingResponse(booking, { includePayments: true });
+    return res.json(enriched);
   } catch (error) {
     return res.status(500).json({ message: "Không thể tải dữ liệu hợp đồng", error: error.message });
   }
@@ -2867,7 +3252,7 @@ exports.getBookingForContractEditor = async (req, res) => {
 exports.sendContract = async (req, res) => {
   try {
     const { id } = req.params;
-    const { contract_file_url, contract_original_name, changes } = req.body || {};
+    const { contract_file_url, contract_original_name, changes, adjustments } = req.body || {};
 
     const booking = await Booking.findById(id)
       .populate("customer_id", "full_name email phone")
@@ -2935,6 +3320,7 @@ exports.sendContract = async (req, res) => {
               after: String(item.after ?? "").trim(),
             }))
         : [];
+      const safeAdjustments = sanitizeAdjustmentsInput(adjustments);
       emailNotification = await mailService.sendBookingUpdatedContractEmail(
         booking,
         getBookingCustomer(booking),
@@ -2944,6 +3330,7 @@ exports.sendContract = async (req, res) => {
           qrCodeDataUrl,
           paidAmount: paymentSummary.paid_amount,
           changes: safeChanges,
+          adjustments: safeAdjustments,
         },
       );
     } else {
@@ -3249,6 +3636,43 @@ exports.updateBookingSchedule = async (req, res) => {
       booking.contract_token = crypto.randomBytes(24).toString("hex");
     }
 
+    const newDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
+    const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
+    const newLocationDisplay = booking.location || "";
+    const scheduleAdjustments = [];
+    if (booking.status === "CONFIRMED") {
+      const nowAdj = new Date();
+      if (oldDateDisplay !== newDateDisplay || oldSessionDisplay !== newSessionDisplay) {
+        booking.reschedule_count = Number(booking.reschedule_count || 0) + 1;
+        scheduleAdjustments.push({
+          type: "SCHEDULE_CHANGED",
+          label: "Dời lịch chụp",
+          detail: "",
+          before: `${oldDateDisplay} · ${oldSessionDisplay}`,
+          after: `${newDateDisplay} · ${newSessionDisplay}`,
+          amount_delta: 0,
+          created_at: nowAdj,
+        });
+      }
+      if (oldLocationDisplay !== newLocationDisplay) {
+        scheduleAdjustments.push({
+          type: "LOCATION_CHANGED",
+          label: "Đổi địa điểm",
+          detail: "",
+          before: oldLocationDisplay || "Chưa có",
+          after: newLocationDisplay || "Chưa có",
+          amount_delta: 0,
+          created_at: nowAdj,
+        });
+      }
+      if (scheduleAdjustments.length > 0) {
+        if (!Array.isArray(booking.post_confirm_adjustments)) {
+          booking.post_confirm_adjustments = [];
+        }
+        booking.post_confirm_adjustments.push(...scheduleAdjustments);
+      }
+    }
+
     await booking.save();
 
     // Nếu thay đổi có ảnh hưởng tới nội dung Hợp đồng (ngày chụp, buổi chụp, hoặc bật/tắt hiển thị giờ cụ thể trên HĐ)
@@ -3264,7 +3688,8 @@ exports.updateBookingSchedule = async (req, res) => {
       (booking.contract_token || booking.contract_file_url || ["WAITING_PAYMENT", "CONTRACT_SENT", "CONFIRMED"].includes(booking.status))
     ) {
       try {
-        const generated = await generateBookingContractPdf(booking);
+        const contractDoc = await attachActualPaidForContract(booking);
+        const generated = await generateBookingContractPdf(contractDoc);
         const bookingCode = String(booking._id).slice(-8).toUpperCase();
         const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
         booking.contract_file_url = uploaded.secure_url;
@@ -3277,9 +3702,6 @@ exports.updateBookingSchedule = async (req, res) => {
 
     let emailNotification = null;
     if (shouldNotifyConfirmedUpdate) {
-      const newDateDisplay = moment(booking.start_time).utcOffset(7).format("DD/MM/YYYY");
-      const newSessionDisplay = formatShootingSessionForContract(booking, booking.shooting_session);
-      const newLocationDisplay = booking.location || "";
       const scheduleChanges = [];
       if (oldDateDisplay !== newDateDisplay) {
         scheduleChanges.push({ label: "Ngày chụp", before: oldDateDisplay, after: newDateDisplay });
@@ -3306,6 +3728,7 @@ exports.updateBookingSchedule = async (req, res) => {
           qrCodeDataUrl,
           paidAmount: paymentSummary.paid_amount,
           changes: scheduleChanges,
+          adjustments: scheduleAdjustments,
         },
       );
     }
@@ -3476,6 +3899,13 @@ const buildGuestBookingPayload = async (booking) => {
     travel_distance_km: summary.travel_distance_km,
     travel_surcharge_amount: summary.travel_surcharge_amount,
     travel_surcharge_status: summary.travel_surcharge_status,
+    reschedule_reason_type: summary.reschedule_reason_type || "NONE",
+    reschedule_reason_note: summary.reschedule_reason_note || "",
+    reschedule_surcharge_amount: Number(summary.reschedule_surcharge_amount || 0),
+    reschedule_count: Number(summary.reschedule_count || 0),
+    post_confirm_adjustments: Array.isArray(summary.post_confirm_adjustments)
+      ? summary.post_confirm_adjustments
+      : [],
     note: summary.note || "",
     contract_note: summary.contract_note || "",
     total_amount: summary.total_amount,

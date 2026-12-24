@@ -212,6 +212,22 @@ const buildBookingDetailRows = (booking, options = {}) => {
     );
   }
 
+  if (
+    (booking?.reschedule_reason_type && booking.reschedule_reason_type !== "NONE") ||
+    Number(booking?.reschedule_surcharge_amount || 0) > 0
+  ) {
+    const isWaived = booking.reschedule_reason_type === "WEATHER_FORCE_MAJEURE";
+    const noteSuffix = booking.reschedule_reason_note
+      ? ` (${escapeHtml(booking.reschedule_reason_note)})`
+      : "";
+    rows.push({
+      label: "Phụ thu dời lịch",
+      value: isWaived
+        ? `<strong style="color:#389e0d;">Miễn phí (0 ₫)</strong> — Thời tiết xấu / Bất khả kháng / Do Studio${noteSuffix}`
+        : `<strong>${formatCurrency(booking.reschedule_surcharge_amount || 0)}</strong> — Do khách hàng yêu cầu${noteSuffix}`,
+    });
+  }
+
   if (booking?.note && String(booking.note).trim()) {
     rows.push({
       label: "Ghi chú khách hàng",
@@ -554,7 +570,7 @@ exports.sendBookingUpdatedContractEmail = async (booking, customer, data = {}) =
       return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
     }
 
-    const { contractLink, pdfUrl, qrCodeDataUrl, paidAmount = 0, changes = [] } = data;
+    const { contractLink, pdfUrl, qrCodeDataUrl, paidAmount = 0, changes = [], adjustments = [] } = data;
     const bookingCode = formatBookingCode(booking._id);
     const totalAmount = Number(booking.total_amount || 0);
     const paid = Number(paidAmount || 0);
@@ -563,14 +579,53 @@ exports.sendBookingUpdatedContractEmail = async (booking, customer, data = {}) =
     const qrAttachment = buildInlineQrAttachment(qrCodeDataUrl, bookingCode);
     const attachments = qrAttachment ? [qrAttachment] : [];
 
+    const validAdjustments = Array.isArray(adjustments)
+      ? adjustments.filter((item) => item && item.label).slice(0, 15)
+      : [];
+
     const validChanges = Array.isArray(changes)
       ? changes
           .filter((item) => item && item.label && (item.before !== undefined || item.after !== undefined))
           .slice(0, 12)
       : [];
 
+    const formatDeltaBadge = (delta) => {
+      const n = Number(delta || 0);
+      if (!n) return "";
+      if (n > 0) {
+        return `<span style="color:#cf1322;font-weight:700;margin-left:6px;">(+${formatCurrency(n)})</span>`;
+      }
+      return `<span style="color:#389e0d;font-weight:700;margin-left:6px;">(-${formatCurrency(Math.abs(n))})</span>`;
+    };
+
+    const adjustmentsBlock =
+      validAdjustments.length > 0
+        ? `
+      <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 22px; margin-bottom: 10px;">Bảng Kê Phát Sinh &amp; Thay Đổi Chi Tiết</h3>
+      <div style="background-color: #fcf9f2; border: 1px solid #eadcc2; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+          ${validAdjustments
+            .map((item) => {
+              const valueHtml = item.detail
+                ? `<strong>${escapeHtml(item.detail)}</strong>${formatDeltaBadge(item.amount_delta)}`
+                : item.before || item.after
+                  ? `<span style="color:#999;text-decoration:line-through;">${escapeHtml(item.before || "Không có")}</span><span style="color:#BFA16A;font-weight:bold;margin:0 6px;">&rarr;</span><strong style="color:#222;">${escapeHtml(item.after || "Không có")}</strong>${formatDeltaBadge(item.amount_delta)}`
+                  : formatDeltaBadge(item.amount_delta);
+              return `
+            <tr>
+              <td style="padding: 6px 0; color: #666; width: 170px; vertical-align: top;">${escapeHtml(item.label)}:</td>
+              <td style="padding: 6px 0; color: #222;">${valueHtml}</td>
+            </tr>
+          `;
+            })
+            .join("")}
+        </table>
+      </div>
+    `
+        : "";
+
     const changesBlock =
-      validChanges.length > 0
+      !adjustmentsBlock && validChanges.length > 0
         ? `
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 22px; margin-bottom: 10px;">Nội Dung Vừa Thay Đổi</h3>
       <div style="background-color: #fcf9f2; border: 1px solid #eadcc2; border-radius: 8px; padding: 14px 16px; margin-bottom: 18px;">
@@ -624,6 +679,7 @@ exports.sendBookingUpdatedContractEmail = async (booking, customer, data = {}) =
         Cao Hiển Studio xin thông báo đơn đặt lịch mã <strong>#${bookingCode}</strong> của bạn đã được <strong>cập nhật thành công</strong> theo thỏa thuận giữa hai bên. Hợp đồng điện tử (PDF) cũng đã được phát hành lại theo thông tin mới nhất.
       </p>
 
+      ${adjustmentsBlock}
       ${changesBlock}
 
       <div style="background-color: #f9f9f9; padding: 20px; border-radius: 8px; margin: 20px 0; text-align: center; border: 1px solid #eee;">

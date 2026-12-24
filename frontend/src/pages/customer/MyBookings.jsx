@@ -80,7 +80,7 @@ const MyBookings = () => {
 
     try {
       const storedUser = JSON.parse(localStorage.getItem("user") || "null");
-      if (storedUser?.role === "ADMIN") {
+      if (["ADMIN", "SUPER_ADMIN"].includes(storedUser?.role)) {
         navigate("/admin/orders", { replace: true });
         return;
       }
@@ -198,9 +198,28 @@ const MyBookings = () => {
       title: "TỔNG GIÁ TRỊ",
       dataIndex: "total_amount",
       key: "total_amount",
-      render: (amount) => (
-        <span style={{ fontWeight: "bold" }}>{formatCurrency(amount)}</span>
-      ),
+      render: (amount, record) => {
+        const hasAdjustments =
+          (Array.isArray(record.post_confirm_adjustments) && record.post_confirm_adjustments.length > 0) ||
+          Number(record.reschedule_surcharge_amount || 0) > 0;
+        const showRemaining =
+          normalizeBookingStatus(record.status) === "CONFIRMED" && Number(record.remaining_amount || 0) > 0;
+        return (
+          <div>
+            <div style={{ fontWeight: "bold" }}>{formatCurrency(amount)}</div>
+            {showRemaining && (
+              <div style={{ fontSize: 11.5, color: "#cf1322", marginTop: 2 }}>
+                Còn lại: {formatCurrency(record.remaining_amount)}
+              </div>
+            )}
+            {hasAdjustments && (
+              <Tag color="gold" style={{ marginTop: 4, fontSize: 10.5, borderRadius: 0 }}>
+                Có điều chỉnh / phát sinh
+              </Tag>
+            )}
+          </div>
+        );
+      },
     },
     {
       title: "",

@@ -8,6 +8,10 @@ import {
   formatBookingCode,
   formatBookingCodeWithHash,
   formatCustomerSessionLabel,
+  RESCHEDULE_REASON_OPTIONS,
+  getRescheduleReasonLabel,
+  formatSignedCurrencyDelta,
+  ADJUSTMENT_TYPE_META,
   ADMIN_STATUS_OPTIONS,
   CUSTOMER_STATUS_OPTIONS,
 } from "../src/utils/bookingStatus.js";
@@ -165,4 +169,19 @@ test("bookingStatus: formatCustomerSessionLabel đồng bộ giờ chụp hiển
     }),
     "Khung giờ riêng (09:00 – 12:30)",
   );
+});
+
+test("bookingStatus: helper phụ thu dời lịch & định dạng chênh lệch bảng kê phát sinh", () => {
+  assert.equal(RESCHEDULE_REASON_OPTIONS.length, 3);
+  assert.match(getRescheduleReasonLabel("WEATHER_FORCE_MAJEURE"), /Miễn phí \(0đ\)/);
+  assert.equal(getRescheduleReasonLabel("CUSTOMER_REQUEST"), "Do khách hàng yêu cầu");
+  assert.equal(getRescheduleReasonLabel("NONE"), "Không áp dụng");
+
+  assert.equal(formatSignedCurrencyDelta(1500000), "+1.500.000đ");
+  assert.equal(formatSignedCurrencyDelta(-500000), "-500.000đ");
+  assert.equal(formatSignedCurrencyDelta(0), "0đ");
+
+  assert.equal(ADJUSTMENT_TYPE_META.SERVICE_ADDED.tag, "Thêm gói");
+  assert.equal(ADJUSTMENT_TYPE_META.SERVICE_REMOVED.tag, "Bớt gói");
+  assert.equal(ADJUSTMENT_TYPE_META.RESCHEDULE_SURCHARGE.tag, "Phụ thu dời lịch");
 });

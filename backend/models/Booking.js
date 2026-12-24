@@ -206,6 +206,55 @@ const bookingSchema = new mongoose.Schema(
 
     // URL ảnh bill thanh toán cọc do admin upload khi xác nhận nhận cọc
     deposit_bill_url: { type: String, default: null },
+
+    // ==========================================
+    // DỜI LỊCH & BẢNG KÊ PHÁT SINH SAU KHI CHỐT ĐƠN (CONFIRMED)
+    // ==========================================
+
+    // Phân loại lý do dời lịch:
+    //   NONE                  → Chưa dời lịch
+    //   WEATHER_FORCE_MAJEURE → Thời tiết xấu / Bất khả kháng / Do Studio (miễn phụ thu dời lịch = 0đ)
+    //   CUSTOMER_REQUEST      → Do khách hàng yêu cầu (áp dụng phụ thu dời lịch do Admin nhập)
+    reschedule_reason_type: {
+      type: String,
+      enum: ["NONE", "WEATHER_FORCE_MAJEURE", "CUSTOMER_REQUEST"],
+      default: "NONE",
+    },
+
+    // Ghi chú lý do dời lịch cụ thể
+    reschedule_reason_note: { type: String, default: "", trim: true },
+
+    // Phụ thu dời lịch (chỉ tính khi CUSTOMER_REQUEST; tự khóa 0đ khi WEATHER_FORCE_MAJEURE / NONE)
+    reschedule_surcharge_amount: { type: Number, default: 0, min: 0 },
+
+    // Số lần dời lịch sau khi đã chốt cọc
+    reschedule_count: { type: Number, default: 0, min: 0 },
+
+    // Danh sách chi tiết các phát sinh / thay đổi (thêm/bớt gói, đổi địa điểm, phụ thu di chuyển, dời lịch, phụ thu dời lịch...)
+    post_confirm_adjustments: [
+      {
+        type: {
+          type: String,
+          enum: [
+            "SERVICE_ADDED",
+            "SERVICE_REMOVED",
+            "LOCATION_CHANGED",
+            "TRAVEL_SURCHARGE",
+            "SCHEDULE_CHANGED",
+            "RESCHEDULE_SURCHARGE",
+            "TOTAL_ADJUSTED",
+            "CONTRACT_NOTE",
+          ],
+          default: "TOTAL_ADJUSTED",
+        },
+        label:        { type: String, default: "", trim: true },
+        detail:       { type: String, default: "", trim: true },
+        before:       { type: String, default: "", trim: true },
+        after:        { type: String, default: "", trim: true },
+        amount_delta: { type: Number, default: 0 },
+        created_at:   { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true },
 );

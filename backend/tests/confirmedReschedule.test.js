@@ -401,6 +401,11 @@ test("TC-R3 (Phía Studio — Thời khóa biểu): Dời lịch đơn CONFIRMED
     assert.match(sentEmails[0].html, /10\/09\/2027/);
     assert.match(sentEmails[0].html, /20\/09\/2027/);
     assert.match(sentEmails[0].html, /Buổi chiều \(13:00 - 17:00\)/);
+    assert.ok(
+      Array.isArray(booking.post_confirm_adjustments) &&
+        booking.post_confirm_adjustments.some((a) => a.type === "SCHEDULE_CHANGED"),
+      "Chỉnh lịch đơn CONFIRMED từ Thời khóa biểu phải ghi SCHEDULE_CHANGED vào post_confirm_adjustments",
+    );
   } finally {
     restore();
   }
@@ -581,6 +586,349 @@ test("TC-R6 (Đồng bộ lịch công khai): Sau khi dời lịch đơn CONFIRM
     assert.equal(resAfter.body.days["2027-09-22"]?.totalSlots, 1);
     assert.equal(resAfter.body.days["2027-09-22"].slots[0].shooting_session, "AFTERNOON");
     assert.equal(resAfter.body.days["2027-09-22"].slots[0].is_confirmed, true);
+  } finally {
+    restore();
+  }
+});
+
+test("TC-R7 (Miễn phụ thu dời lịch do Thời tiết/Studio, nhưng vẫn tính phát sinh thêm gói & đổi địa điểm)", async () => {
+  const flycamId = oid();
+  const mainSvc = { _id: oid(), name: "Gói Cưới Studio", base_price: 5000000 };
+  const flycamSvc = { _id: flycamId, name: "Gói thêm Flycam", base_price: 1500000 };
+  const booking = createConfirmedBooking({
+    service_id: mainSvc,
+    original_service_ids: [mainSvc],
+    extra_service_ids: [],
+    total_amount: 5000000,
+    deposit_amount: 1500000,
+  });
+
+  const payments = [{ _id: oid(), status: "SUCCESS", amount: 1500000, payment_method: "TRANSFER" }];
+  const allServices = [mainSvc, flycamSvc];
+
+  const restore = stubMethods([
+    [Booking, "findById", () => makeQuery(booking)],
+    [Booking, "find", () => makeQuery([])],
+    [Payment, "find", () => makeQuery(payments)],
+    [Service, "find", (q) => {
+      const ids = (q?._id?.$in || []).map(String);
+      return makeQuery(allServices.filter((s) => ids.includes(String(s._id))));
+    }],
+  ]);
+
+  try {
+    const res = createMockRes();
+    await bookingController.updateBookingInfo(
+      {
+        params: { id: booking._id },
+        body: {
+          service_ids: [mainSvc._id],
+          extra_service_ids: [flycamId],
+          shoot_date: "2027-09-19",
+          shooting_type: "OUTDOOR",
+          shooting_session: "AFTERNOON",
+          location: "Bến Ninh Kiều, Cần Thơ",
+          travel_distance_km: 120,
+          travel_surcharge_amount: 800000,
+          travel_surcharge_status: "ESTIMATED",
+          // Dù client gửi nhầm 500.000đ, backend vẫn bắt buộc khóa 0đ vì WEATHER_FORCE_MAJEURE
+          reschedule_reason_type: "WEATHER_FORCE_MAJEURE",
+          reschedule_reason_note: "Bão số 3 khu vực Bến Tre",
+          reschedule_surcharge_amount: 500000,
+          skip_contract_sync: true,
+        },
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(booking.reschedule_reason_type, "WEATHER_FORCE_MAJEURE");
+    assert.equal(booking.reschedule_surcharge_amount, 0, "Phải khóa phụ thu dời lịch về 0đ khi do thời tiết/bất khả kháng/Studio");
+    assert.equal(booking.total_amount, 7300000, "Tổng mới = 5tr + 1.5tr (Flycam) + 800k (di chuyển) + 0đ (dời lịch) = 7.3tr");
+    assert.equal(booking.deposit_amount, 1500000, "Giữ nguyên tiền cọc 1.5tr");
+    assert.equal(booking.reschedule_count, 1);
+    assert.equal(res.body.booking.paid_amount, 1500000);
+    assert.equal(res.body.booking.remaining_amount, 5800000, "Còn lại mới = 7.3tr - 1.5tr = 5.8tr");
+
+    // Kiểm tra bảng kê phát sinh tách biệt từng hạng mục
+    const adjTypes = (booking.post_confirm_adjustments || []).map((a) => a.type);
+    assert.ok(adjTypes.includes("SERVICE_ADDED"));
+    assert.ok(adjTypes.includes("SCHEDULE_CHANGED"));
+    assert.ok(adjTypes.includes("LOCATION_CHANGED"));
+    assert.ok(adjTypes.includes("TRAVEL_SURCHARGE"));
+    assert.ok(adjTypes.includes("RESCHEDULE_SURCHARGE"));
+
+    const addedItem = booking.post_confirm_adjustments.find((a) => a.type === "SERVICE_ADDED");
+    assert.equal(addedItem.amount_delta, 1500000);
+    const travelItem = booking.post_confirm_adjustments.find((a) => a.type === "TRAVEL_SURCHARGE");
+    assert.equal(travelItem.amount_delta, 800000);
+    const reschedItem = booking.post_confirm_adjustments.find((a) => a.type === "RESCHEDULE_SURCHARGE");
+    assert.equal(reschedItem.amount_delta, 0);
+    assert.match(reschedItem.detail, /Miễn phí \(0đ\)/);
+
+    // Kiểm tra dữ liệu xuất hợp đồng PDF (buildContractData) khớp 100%
+    const contractData = contractTemplateService.buildContractData({
+      ...booking,
+      original_service_ids: [mainSvc],
+      extra_service_ids: [flycamSvc],
+      paid_amount: 1500000,
+    });
+    assert.equal(contractData.total_amount, 7300000);
+    assert.equal(contractData.deposit_amount, 1500000);
+    assert.equal(contractData.remaining_amount, 5800000);
+    assert.equal(contractData.reschedule_surcharge, 0);
+    assert.match(contractData.services_text, /Gói thêm Flycam/);
+    assert.match(contractData.services_text, /Phụ thu di chuyển/);
+    assert.doesNotMatch(contractData.services_text, /Phụ thu dời lịch/);
+  } finally {
+    restore();
+  }
+});
+
+test("TC-R8 (Phụ thu dời lịch do khách yêu cầu + Thêm/Bớt gói + Email Bảng kê chi tiết + Dòng riêng trên PDF)", async () => {
+  sentEmails = [];
+  const mainSvc = { _id: oid(), name: "Gói Cưới Studio", base_price: 5000000 };
+  const eveningSvc = { _id: oid(), name: "Gói lẻ lễ tối", base_price: 1000000 };
+  const flycamSvc = { _id: oid(), name: "Gói thêm Flycam", base_price: 1500000 };
+
+  const booking = createConfirmedBooking({
+    service_id: mainSvc,
+    original_service_ids: [mainSvc],
+    extra_service_ids: [eveningSvc],
+    total_amount: 6000000,
+    deposit_amount: 1800000,
+  });
+
+  const payments = [{ _id: oid(), status: "SUCCESS", amount: 1800000, payment_method: "TRANSFER" }];
+  const allServices = [mainSvc, eveningSvc, flycamSvc];
+
+  const restore = stubMethods([
+    [Booking, "findById", () => makeQuery(booking)],
+    [Booking, "find", () => makeQuery([])],
+    [Payment, "find", () => makeQuery(payments)],
+    [Service, "find", (q) => {
+      const ids = (q?._id?.$in || []).map(String);
+      return makeQuery(allServices.filter((s) => ids.includes(String(s._id))));
+    }],
+  ]);
+
+  try {
+    // Khách yêu cầu dời lịch (+500k), bỏ gói lễ tối (-1tr), thêm gói Flycam (+1.5tr) => Tổng 7tr, Còn lại 5.2tr
+    const resUpdate = createMockRes();
+    await bookingController.updateBookingInfo(
+      {
+        params: { id: booking._id },
+        body: {
+          service_ids: [mainSvc._id],
+          extra_service_ids: [flycamSvc._id],
+          shoot_date: "2027-09-26",
+          shooting_type: "STUDIO",
+          shooting_session: "MORNING",
+          location: "Cao Hiển Studio",
+          reschedule_reason_type: "CUSTOMER_REQUEST",
+          reschedule_reason_note: "Khách đổi ngày đãi tiệc sang cuối tuần sau",
+          reschedule_surcharge_amount: 500000,
+          skip_contract_sync: true,
+        },
+      },
+      resUpdate,
+    );
+
+    assert.equal(resUpdate.statusCode, 200);
+    assert.equal(booking.reschedule_reason_type, "CUSTOMER_REQUEST");
+    assert.equal(booking.reschedule_surcharge_amount, 500000);
+    assert.equal(booking.total_amount, 7000000);
+    assert.equal(resUpdate.body.booking.paid_amount, 1800000);
+    assert.equal(resUpdate.body.booking.remaining_amount, 5200000);
+
+    const adjs = resUpdate.body.latest_adjustments || [];
+    assert.ok(adjs.some((a) => a.type === "SERVICE_ADDED" && a.amount_delta === 1500000));
+    assert.ok(adjs.some((a) => a.type === "SERVICE_REMOVED" && a.amount_delta === -1000000));
+    assert.ok(adjs.some((a) => a.type === "RESCHEDULE_SURCHARGE" && a.amount_delta === 500000));
+
+    // Gửi email hợp đồng cập nhật kèm bảng kê phát sinh
+    const resSend = createMockRes();
+    await bookingController.sendContract(
+      {
+        params: { id: booking._id },
+        body: {
+          contract_file_url: booking.contract_file_url,
+          adjustments: adjs,
+        },
+        protocol: "http",
+        get: () => "localhost:5000",
+      },
+      resSend,
+    );
+
+    assert.equal(resSend.statusCode, 200);
+    assert.equal(sentEmails.length, 1);
+    assert.match(sentEmails[0].html, /Bảng Kê Phát Sinh &amp; Thay Đổi Chi Tiết|Bảng Kê Phát Sinh & Thay Đổi Chi Tiết/);
+    assert.match(sentEmails[0].html, /Gói thêm Flycam/);
+    assert.match(sentEmails[0].html, /Gói lẻ lễ tối/);
+    assert.match(sentEmails[0].html, /Phụ thu dời lịch/);
+    assert.match(sentEmails[0].html, /5\.200\.000/);
+
+    // Kiểm tra dòng riêng "Phụ thu dời lịch" trên PDF
+    const contractData = contractTemplateService.buildContractData({
+      ...booking,
+      original_service_ids: [mainSvc],
+      extra_service_ids: [flycamSvc],
+      paid_amount: 1800000,
+    });
+    assert.equal(contractData.reschedule_surcharge, 500000);
+    assert.equal(contractData.total_amount, 7000000);
+    assert.equal(contractData.deposit_amount, 1800000);
+    assert.equal(contractData.remaining_amount, 5200000);
+    assert.match(contractData.services_text, /Phụ thu dời lịch: 500\.000đ/);
+  } finally {
+    restore();
+  }
+});
+
+test("TC-R9 (Chặn tổng mới < đã thanh toán & Khách đã trả 100% sau đó phát sinh phụ thu dời lịch)", async () => {
+  sentEmails = [];
+  const booking = createConfirmedBooking({
+    total_amount: 5000000,
+    deposit_amount: 1500000,
+  });
+
+  // Case A: Khách đã thanh toán 3.000.000đ -> Admin giảm tổng xuống 2.500.000đ -> Chặn 400 TOTAL_LESS_THAN_PAID
+  let activePayments = [{ _id: oid(), status: "SUCCESS", amount: 3000000, payment_method: "TRANSFER" }];
+  const restore = stubMethods([
+    [Booking, "findById", () => makeQuery(booking)],
+    [Booking, "findOne", () => makeQuery(booking)],
+    [Booking, "find", (q) => (q?.status === "PENDING" ? makeQuery([]) : makeQuery([booking]))],
+    [User, "find", () => makeQuery([])],
+    [Payment, "find", () => makeQuery(activePayments)],
+    [WebsiteImage, "findOne", async () => ({ imageUrl: "https://res.cloudinary.com/demo/image/upload/qr.png" })],
+  ]);
+
+  try {
+    const resTooLow = createMockRes();
+    await bookingController.updateBookingInfo(
+      {
+        params: { id: booking._id },
+        body: { total_amount: 2500000, skip_contract_sync: true },
+      },
+      resTooLow,
+    );
+    assert.equal(resTooLow.statusCode, 400);
+    assert.equal(resTooLow.body.code, "TOTAL_LESS_THAN_PAID");
+    assert.equal(resTooLow.body.paid_amount, 3000000);
+    assert.equal(booking.total_amount, 5000000, "Không được ghi đè tổng tiền khi bị chặn");
+
+    // Case B: Khách đã thanh toán đủ 100% (5.000.000đ) trước đó, nay dời lịch do khách (+500k)
+    activePayments = [{ _id: oid(), status: "SUCCESS", amount: 5000000, payment_method: "TRANSFER" }];
+    const resResched = createMockRes();
+    await bookingController.rescheduleBooking(
+      {
+        params: { id: booking._id },
+        body: {
+          shoot_date: "2027-09-28",
+          shooting_session: "AFTERNOON",
+          reschedule_reason_type: "CUSTOMER_REQUEST",
+          reschedule_reason_note: "Khách xin dời ngày cá nhân",
+          reschedule_surcharge_amount: 500000,
+        },
+        protocol: "http",
+        get: () => "localhost:5000",
+      },
+      resResched,
+    );
+    assert.equal(resResched.statusCode, 200);
+    assert.equal(booking.total_amount, 5500000);
+    assert.equal(booking.reschedule_surcharge_amount, 500000);
+
+    // PDF phải lấy thực trả 5.000.000đ (không phải 1.500.000đ cọc ban đầu) -> Còn lại = 500.000đ
+    const contractData = contractTemplateService.buildContractData({
+      ...booking,
+      paid_amount: 5000000,
+    });
+    assert.equal(contractData.total_amount, 5500000);
+    assert.equal(contractData.deposit_amount, 5000000);
+    assert.equal(contractData.remaining_amount, 500000);
+
+    // Customer & Guest đều nhận đúng paid_amount=5tr, remaining_amount=500k và bảng kê phát sinh
+    const resCustomer = createMockRes();
+    await bookingController.getBookingDetail(
+      { user: { id: String(booking.customer_id), role: "CUSTOMER" }, params: { id: booking._id } },
+      resCustomer,
+    );
+    assert.equal(resCustomer.statusCode, 200);
+    assert.equal(resCustomer.body.booking.paid_amount, 5000000);
+    assert.equal(resCustomer.body.booking.remaining_amount, 500000);
+    assert.equal(resCustomer.body.booking.reschedule_surcharge_amount, 500000);
+    assert.ok(resCustomer.body.booking.post_confirm_adjustments.length >= 2);
+
+    const resGuest = createMockRes();
+    await bookingController.guestLookupBooking(
+      { body: { booking_code: booking._id.slice(-8).toUpperCase(), contact: "linh@example.com" } },
+      resGuest,
+    );
+    assert.equal(resGuest.statusCode, 200);
+    assert.equal(resGuest.body.booking.paid_amount, 5000000);
+    assert.equal(resGuest.body.booking.remaining_amount, 500000);
+    assert.equal(resGuest.body.booking.reschedule_reason_type, "CUSTOMER_REQUEST");
+    assert.ok(resGuest.body.booking.post_confirm_adjustments.length >= 2);
+
+    // Trang xem hợp đồng công khai (ContractReview / getContractByToken) cũng phải đồng bộ 100% paid_amount, remaining_amount & post_confirm_adjustments
+    const resContractReview = createMockRes();
+    await bookingController.getContractByToken(
+      {
+        params: { bookingId: booking._id },
+        query: { token: booking.contract_token },
+        protocol: "http",
+        get: () => "localhost:5000",
+      },
+      resContractReview,
+    );
+    assert.equal(resContractReview.statusCode, 200);
+    assert.equal(resContractReview.body.booking.total_amount, 5500000);
+    assert.equal(resContractReview.body.booking.paid_amount, 5000000);
+    assert.equal(resContractReview.body.booking.remaining_amount, 500000);
+    assert.equal(resContractReview.body.booking.reschedule_surcharge_amount, 500000);
+    assert.ok(resContractReview.body.booking.post_confirm_adjustments.length >= 2);
+  } finally {
+    restore();
+  }
+});
+
+test("TC-R10 (rescheduleBooking với WEATHER_FORCE_MAJEURE): Khóa phụ thu 0đ, giữ nguyên tổng tiền và ghi bảng kê miễn phí", async () => {
+  sentEmails = [];
+  const booking = createConfirmedBooking({ total_amount: 5000000, deposit_amount: 1500000 });
+
+  const restore = stubMethods([
+    [Booking, "findById", () => makeQuery(booking)],
+    [Booking, "find", () => makeQuery([])],
+    [Payment, "find", () => makeQuery([{ _id: oid(), status: "SUCCESS", amount: 1500000 }])],
+  ]);
+
+  try {
+    const res = createMockRes();
+    await bookingController.rescheduleBooking(
+      {
+        params: { id: booking._id },
+        body: {
+          shoot_date: "2027-09-29",
+          shooting_session: "MORNING",
+          reschedule_reason_type: "WEATHER_FORCE_MAJEURE",
+          reschedule_reason_note: "Áp thấp nhiệt đới mưa lớn",
+          reschedule_surcharge_amount: 400000, // Phải bị bỏ qua về 0đ
+        },
+        protocol: "http",
+        get: () => "localhost:5000",
+      },
+      res,
+    );
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(booking.reschedule_reason_type, "WEATHER_FORCE_MAJEURE");
+    assert.equal(booking.reschedule_surcharge_amount, 0);
+    assert.equal(booking.total_amount, 5000000);
+    assert.equal(sentEmails.length, 1);
+    assert.match(sentEmails[0].html, /Miễn phí \(0/);
+    assert.match(sentEmails[0].html, /Áp thấp nhiệt đới mưa lớn/);
   } finally {
     restore();
   }
