@@ -55,7 +55,6 @@ const BookingConfirm = () => {
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpEmail, setOtpEmail] = useState("");
   const [submittedAsAccount, setSubmittedAsAccount] = useState(false);
-  const [submittedGuestEmail, setSubmittedGuestEmail] = useState("");
   const [currentUser, setCurrentUser] = useState(readStoredUser);
   const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(localStorage.getItem("token")));
   const isAdmin = currentUser?.role === "ADMIN";
@@ -198,7 +197,6 @@ const BookingConfirm = () => {
         submitPayload.customer_phone = guest.phone.trim();
         submitPayload.customer_email = normalizedEmail;
         submitPayload.guest_otp = guestOtp.trim();
-        setSubmittedGuestEmail(normalizedEmail);
       }
 
       const requestConfig = contactMode === "account" && token
@@ -419,9 +417,7 @@ const BookingConfirm = () => {
                   size="large"
                   onClick={() =>
                     navigate(
-                      `/track-booking?code=${encodeURIComponent(submittedBookingCode)}${
-                        submittedGuestEmail ? `&email=${encodeURIComponent(submittedGuestEmail)}` : ""
-                      }`,
+                      `/track-booking?code=${encodeURIComponent(submittedBookingCode)}`,
                     )
                   }
                   style={{

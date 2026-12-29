@@ -8,6 +8,7 @@ import {
   Card,
   Tag,
   Button,
+  Input,
   message,
   Descriptions,
   Spin,
@@ -146,6 +147,7 @@ const BookingDetail = () => {
   const [loading, setLoading] = useState(true);
   const [cancelLoading, setCancelLoading] = useState(false);
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
 
   // Lấy chi tiết booking từ backend.
   const fetchBooking = useCallback(async () => {
@@ -199,6 +201,18 @@ const BookingDetail = () => {
     }
   };
 
+  // Mở modal xác nhận hủy yêu cầu đặt lịch
+  const openCancelModal = () => {
+    setCancelReason("");
+    setCancelModalOpen(true);
+  };
+
+  const closeCancelModal = () => {
+    if (cancelLoading) return;
+    setCancelModalOpen(false);
+    setCancelReason("");
+  };
+
   // Gửi yêu cầu hủy đơn khi trạng thái còn được phép hủy.
   const handleCancelBooking = async () => {
     setCancelLoading(true);
@@ -208,17 +222,18 @@ const BookingDetail = () => {
 
       const res = await axios.post(
         `${API_URL}/bookings/${id}/cancel`,
-        {},
+        { reason: cancelReason.trim() },
         {
           headers: { Authorization: `Bearer ${token}` },
         },
       );
 
-      message.success(res.data.message || "Hủy đơn thành công");
+      message.success(res.data.message || "Hủy yêu cầu đặt lịch thành công");
       setCancelModalOpen(false);
+      setCancelReason("");
       fetchBooking();
     } catch (err) {
-      message.error(err.response?.data?.message || "Không thể hủy đơn");
+      message.error(err.response?.data?.message || "Không thể hủy yêu cầu đặt lịch");
       setCancelModalOpen(false);
     } finally {
       setCancelLoading(false);
@@ -661,13 +676,13 @@ const BookingDetail = () => {
                     size="large"
                     icon={<CloseCircleOutlined />}
                     loading={cancelLoading}
-                    onClick={() => setCancelModalOpen(true)}
+                    onClick={openCancelModal}
                     style={{
                       height: "46px",
                       padding: "0 28px",
                     }}
                   >
-                    HỦY ĐƠN
+                    HỦY YÊU CẦU ĐẶT LỊCH
                   </Button>
                 )}
               </Space>
@@ -698,7 +713,7 @@ const BookingDetail = () => {
                 size="large"
                 icon={<CloseCircleOutlined />}
                 loading={cancelLoading}
-                onClick={() => setCancelModalOpen(true)}
+                onClick={openCancelModal}
                 style={{ height: "42px", padding: "0 24px" }}
               >
                 HỦY YÊU CẦU ĐẶT LỊCH
@@ -707,22 +722,22 @@ const BookingDetail = () => {
           </div>
         )}
 
-        {/* Modal xác nhận hủy đơn (dùng chung cho REQUESTED & WAITING_PAYMENT) */}
+        {/* Modal xác nhận hủy yêu cầu đặt lịch (dùng chung cho REQUESTED & WAITING_PAYMENT) */}
         <Modal
           open={canCancelBooking && cancelModalOpen}
-          onCancel={() => setCancelModalOpen(false)}
+          onCancel={closeCancelModal}
           footer={null}
           centered
-          width={440}
+          width={460}
           closable={!cancelLoading}
           maskClosable={!cancelLoading}
         >
           <div style={{ textAlign: "center", padding: "8px 0 4px" }}>
             <ExclamationCircleFilled
               style={{
-                fontSize: 56,
+                fontSize: 52,
                 color: "#ff4d4f",
-                marginBottom: 16,
+                marginBottom: 14,
               }}
             />
 
@@ -734,17 +749,17 @@ const BookingDetail = () => {
                 marginBottom: 10,
               }}
             >
-              Xác nhận hủy đơn đặt lịch?
+              Xác nhận hủy yêu cầu đặt lịch?
             </div>
 
             <Paragraph
               style={{
                 color: "#595959",
                 fontSize: 14,
-                marginBottom: 6,
+                marginBottom: 10,
               }}
             >
-              Bạn đang yêu cầu hủy đơn:
+              Thông tin yêu cầu đặt lịch sẽ bị hủy:
             </Paragraph>
 
             <div
@@ -753,38 +768,49 @@ const BookingDetail = () => {
                 border: "1px solid #f0f0f0",
                 borderRadius: 8,
                 padding: "12px 16px",
-                marginBottom: 20,
+                marginBottom: 16,
                 textAlign: "left",
+                display: "flex",
+                flexDirection: "column",
+                gap: 8,
               }}
             >
-              <div style={{ marginBottom: 6 }}>
-                <Text type="secondary">Dịch vụ: </Text>
-                <div style={{ marginTop: 2 }}>
-                  {[...mainServicesList, ...addonServicesList.map((n) => `+ ${n}`)].map((name, i) => (
-                    <div key={i}>
-                      <Text strong>{name}</Text>
-                    </div>
-                  ))}
-                </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <Text type="secondary">Mã đơn:</Text>
+                <Text code style={{ fontWeight: 700 }}>{formatBookingCodeWithHash(booking || id)}</Text>
               </div>
-              <div style={{ marginBottom: 6 }}>
-                <Text type="secondary">Ngày chụp: </Text>
-                <Text strong>
-                  {booking?.start_time
-                    ? dayjs(booking.start_time).format("DD/MM/YYYY")
-                    : "—"}
-                </Text>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <Text type="secondary">Số tiền:</Text>
+                <Text strong style={{ color: PRIMARY_COLOR }}>{formatCurrency(booking?.total_amount)}</Text>
               </div>
-              <div>
-                <Text type="secondary">Mã đơn: </Text>
-                <Text code>{formatBookingCodeWithHash(booking || id)}</Text>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <Text type="secondary">Trạng thái đơn:</Text>
+                <span>{renderOrderStatus(displayOrderStatus, booking)}</span>
               </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <Text type="secondary">Trạng thái thanh toán:</Text>
+                <span>{renderPaymentStatus(displayPaymentStatus)}</span>
+              </div>
+            </div>
+
+            <div style={{ textAlign: "left", marginBottom: 20 }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6, color: "#444" }}>
+                Lý do hủy (không bắt buộc)
+              </div>
+              <Input.TextArea
+                rows={2}
+                maxLength={500}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="VD: Thay đổi ngày tổ chức, cần dời sang thời gian khác..."
+                disabled={cancelLoading}
+              />
             </div>
 
             <Space style={{ width: "100%", justifyContent: "center" }}>
               <Button
                 size="large"
-                onClick={() => setCancelModalOpen(false)}
+                onClick={closeCancelModal}
                 disabled={cancelLoading}
                 style={{ minWidth: 120 }}
               >

@@ -7,7 +7,6 @@ import { Spin, message, Empty, Row, Col } from "antd";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import {
   ArrowRightOutlined,
-  CameraOutlined,
   EnvironmentOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
@@ -233,12 +232,9 @@ const Galleries = () => {
           <Row gutter={[40, 40]} align="middle">
             {/* Left Column: Heading and curation values */}
             <Col xs={24} lg={11} className="scroll-reveal">
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", padding: "8px 16px", background: "rgba(191, 161, 106, 0.08)", border: "1px solid rgba(191, 161, 106, 0.2)", marginBottom: "25px" }}>
-                <CameraOutlined style={{ color: "#BFA16A" }} />
-                <span style={{ fontSize: "11px", letterSpacing: "3px", textTransform: "uppercase", color: "#BFA16A", fontWeight: "600" }}>
-                  Fine Art Curations
-                </span>
-              </div>
+              <span style={{ color: "#BFA16A", letterSpacing: "3px", fontSize: "11px", fontWeight: "600", textTransform: "uppercase", display: "block", marginBottom: "15px" }}>
+                Fine Art Curations
+              </span>
 
               <h1 className="font-serif-luxury" style={{ color: "#1F1F1F", fontSize: "clamp(42px, 5.5vw, 76px)", fontWeight: "300", lineHeight: "1.15", margin: "0 0 25px 0", letterSpacing: "-1px" }}>
                 Nghệ Thuật <br />

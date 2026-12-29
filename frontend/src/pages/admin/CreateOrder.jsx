@@ -947,7 +947,7 @@ const OrdersCreate = () => {
       if (redirectAfter !== "timetable" && res.data?.contract_link) {
         setConfirmedResult({
           bookingId: createdId,
-          orderCode: formatBookingCode(createdId),
+          orderCode: formatBookingCode(res.data?.booking || res.data?.booking_code || createdId),
           status: payload.status,
           contractLink: res.data.contract_link,
           qrCode: res.data.qr_code,

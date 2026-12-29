@@ -427,21 +427,43 @@ test("Email Flow 3 & 5: Xác nhận cọc gửi mail chi tiết (hỗ trợ đ�
     assert.match(admAdminCancelMail.html, /Quản trị viên hủy đơn/);
     assert.match(custAdminCancelMail.html, /Khách báo hoãn cưới/);
 
-    // Mục 5b: Khách tự hủy yêu cầu -> gửi 2 mail (Khách + Admin)
+    // Mục 5b: Khách tự hủy yêu cầu (kèm lý do không bắt buộc) -> gửi 2 mail (Khách + Admin, ưu tiên CONTACT_RECEIVER_EMAIL)
     sentEmails = [];
+    const prevContactReceiver = process.env.CONTACT_RECEIVER_EMAIL;
+    const prevFrontendUrl = process.env.FRONTEND_URL;
+    process.env.CONTACT_RECEIVER_EMAIL = "studio-inbox@caohienstudio.vn";
+    process.env.FRONTEND_URL = "https://caohienstudio.onrender.com";
     mockBooking.status = "REQUESTED";
-    const resUserCancel = createMockRes();
-    await bookingController.cancelMyBooking(
-      { user: { id: customerId, role: "CUSTOMER" }, params: { id: bookingId } },
-      resUserCancel,
-    );
-    assert.equal(resUserCancel.statusCode, 200);
-    assert.equal(sentEmails.length, 2);
-    const custSelfCancelMail = sentEmails.find((m) => m.to === "ngoc@example.com");
-    const admSelfCancelMail = sentEmails.find((m) => m.to === "studio-admin@example.com");
-    assert.ok(custSelfCancelMail && admSelfCancelMail);
-    assert.match(custSelfCancelMail.subject, /Hủy yêu cầu đặt lịch thành công/);
-    assert.match(admSelfCancelMail.html, /Khách hàng tự hủy trên website/);
+    try {
+      const resUserCancel = createMockRes();
+      await bookingController.cancelMyBooking(
+        {
+          user: { id: customerId, role: "CUSTOMER" },
+          params: { id: bookingId },
+          body: { reason: "Gia đình đổi sang tháng sau" },
+        },
+        resUserCancel,
+      );
+      assert.equal(resUserCancel.statusCode, 200);
+      assert.equal(mockBooking.cancel_reason, "Gia đình đổi sang tháng sau");
+      assert.equal(sentEmails.length, 2);
+      const custSelfCancelMail = sentEmails.find((m) => m.to === "ngoc@example.com");
+      const admSelfCancelMail = sentEmails.find((m) => m.to === "studio-inbox@caohienstudio.vn");
+      assert.ok(custSelfCancelMail && admSelfCancelMail);
+      assert.match(custSelfCancelMail.subject, /Hủy yêu cầu đặt lịch thành công/);
+      assert.match(custSelfCancelMail.html, /Gia đình đổi sang tháng sau/);
+      assert.match(custSelfCancelMail.html, /https:\/\/caohienstudio\.vn\/booking/);
+      assert.doesNotMatch(custSelfCancelMail.html, /\.onrender\.com/);
+      assert.match(admSelfCancelMail.html, /Khách hàng tự hủy trên website/);
+      assert.match(admSelfCancelMail.html, /Gia đình đổi sang tháng sau/);
+      assert.match(admSelfCancelMail.html, /https:\/\/caohienstudio\.vn\/admin\/orders\//);
+      assert.doesNotMatch(admSelfCancelMail.html, /\.onrender\.com/);
+    } finally {
+      if (prevContactReceiver === undefined) delete process.env.CONTACT_RECEIVER_EMAIL;
+      else process.env.CONTACT_RECEIVER_EMAIL = prevContactReceiver;
+      if (prevFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+      else process.env.FRONTEND_URL = prevFrontendUrl;
+    }
   } finally {
     restore();
     if (prevAdminEmail === undefined) delete process.env.ADMIN_EMAIL;
@@ -458,9 +480,10 @@ test("Guest Tracking & Self-Cancel: tra cứu theo Mã đơn + Email/SĐT, tra c
   process.env.ADMIN_EMAIL = "studio-admin@example.com";
 
   const bookingId = oid();
-  const bookingCode = bookingId.slice(-8).toUpperCase();
+  const bookingCode = "CHS261227001";
   const mockGuestBooking = {
     _id: bookingId,
+    booking_code: bookingCode,
     customer_id: null,
     customer_full_name: "Trần Thanh Tùng",
     customer_email: "tung@example.com",
@@ -512,34 +535,41 @@ test("Guest Tracking & Self-Cancel: tra cứu theo Mã đơn + Email/SĐT, tra c
   ]);
 
   try {
-    // 1. Tra cứu nhanh bằng Mã đơn + Email thành công
-    const resQuickEmail = createMockRes();
+    // 1. Tra cứu nhanh chỉ bằng Mã đơn (không yêu cầu email/SĐT) — hỗ trợ cả dấu #, chữ thường và dấu gạch ngang
+    const resQuickCodeOnly = createMockRes();
     await bookingController.guestLookupBooking(
-      { body: { booking_code: `#${bookingCode}`, contact: "TUNG@Example.com" } },
-      resQuickEmail,
+      { body: { booking_code: `#${bookingCode}` } },
+      resQuickCodeOnly,
     );
-    assert.equal(resQuickEmail.statusCode, 200);
-    assert.equal(resQuickEmail.body.booking.booking_code, bookingCode);
-    assert.equal(resQuickEmail.body.booking.can_cancel, true);
-    assert.equal(resQuickEmail.body.booking.note, "Chụp phong cách tối giản");
-    assert.equal(resQuickEmail.body.booking.customer_masked_email, "tu***g@example.com");
+    assert.equal(resQuickCodeOnly.statusCode, 200);
+    assert.equal(resQuickCodeOnly.body.booking.booking_code, bookingCode);
+    assert.equal(resQuickCodeOnly.body.booking.can_cancel, true);
+    assert.equal(resQuickCodeOnly.body.booking.note, "Chụp phong cách tối giản");
+    assert.equal(resQuickCodeOnly.body.booking.customer_masked_email, "tu***g@example.com");
 
-    // 2. Tra cứu nhanh bằng Mã đơn + SĐT thành công
-    const resQuickPhone = createMockRes();
+    // 2. Tra cứu bằng mã nhập chữ thường có gạch ngang vẫn hoạt động
+    const resQuickFormatted = createMockRes();
     await bookingController.guestLookupBooking(
-      { body: { booking_code: bookingCode, contact: "0988 111 222" } },
-      resQuickPhone,
+      { body: { booking_code: "chs-261227-001" } },
+      resQuickFormatted,
     );
-    assert.equal(resQuickPhone.statusCode, 200);
-    assert.equal(resQuickPhone.body.booking.booking_code, bookingCode);
+    assert.equal(resQuickFormatted.statusCode, 200);
+    assert.equal(resQuickFormatted.body.booking.booking_code, bookingCode);
 
-    // 3. Tra cứu sai mã đơn -> 404
+    // 3. Tra cứu sai mã đơn -> 404; mã sai định dạng -> 400
     const resNotFound = createMockRes();
     await bookingController.guestLookupBooking(
-      { body: { booking_code: "00000000", contact: "tung@example.com" } },
+      { body: { booking_code: "CHS261227999" } },
       resNotFound,
     );
     assert.equal(resNotFound.statusCode, 404);
+
+    const resInvalidCode = createMockRes();
+    await bookingController.guestLookupBooking(
+      { body: { booking_code: "123" } },
+      resInvalidCode,
+    );
+    assert.equal(resInvalidCode.statusCode, 400);
 
     // 4. Gửi OTP tra cứu theo email (chặn email chưa có đơn -> 404, cho qua email có đơn -> 200)
     const resOtpNone = createMockRes();

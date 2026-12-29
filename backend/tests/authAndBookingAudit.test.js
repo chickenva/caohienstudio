@@ -10,7 +10,19 @@ const Service = require("../models/Service");
 
 const authController = require("../controllers/authController");
 const bookingController = require("../controllers/bookingController");
-const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
+const {
+  formatBookingCode,
+  formatBookingCodeWithHash,
+  formatTransferContent,
+  getVnDateStamp,
+  buildLogicalBookingCode,
+  generateNextBookingCode,
+  normalizeBookingCodeInput,
+  isValidBookingCodeInput,
+  resetInMemoryBookingCounters,
+} = require("../utils/bookingCode");
+const { resolveFrontendUrl, isOnRenderUrl, PUBLIC_FRONTEND_URL } = require("../utils/frontendUrl");
+const Counter = require("../models/Counter");
 
 const createMockRes = () => ({
   statusCode: 200,
@@ -419,12 +431,84 @@ test("bookingController.getPublicSchedule: trả đúng định dạng ngày/ca 
   }
 });
 
-test("bookingCode: chuẩn hóa mã đơn 8 ký tự cuối viết hoa thống nhất giữa Backend, Email và Hợp đồng", () => {
+test("bookingCode: sinh mã đơn logic theo ngày VN + STT và tương thích ngược đơn cũ", async () => {
   const sampleId = "679a8f12c34b567890abcdef";
   assert.equal(formatBookingCode(sampleId), "90ABCDEF");
   assert.equal(formatBookingCodeWithHash(sampleId), "#90ABCDEF");
   assert.equal(formatBookingCode({ _id: sampleId }), "90ABCDEF");
   assert.equal(formatBookingCode({ _id: sampleId, booking_code: "#ab12cd34" }), "AB12CD34");
+  assert.equal(formatBookingCode("CHS261227001"), "CHS261227001");
+  assert.equal(formatBookingCodeWithHash("#chs261227001"), "#CHS261227001");
   assert.equal(formatBookingCode(""), "");
   assert.equal(formatBookingCodeWithHash(null), "");
+
+  // Kiểm tra hàm định dạng ngày VN (UTC+7) + STT theo ngày
+  // 2026-12-26T17:30:00Z = 2026-12-27 00:30 giờ Việt Nam (UTC+7)
+  assert.equal(getVnDateStamp(new Date("2026-12-26T17:30:00.000Z")), "261227");
+  assert.equal(buildLogicalBookingCode("261227", 1), "CHS261227001");
+  assert.equal(buildLogicalBookingCode("261227", 12), "CHS261227012");
+  assert.equal(buildLogicalBookingCode("261227", 1234), "CHS2612271234");
+
+  // Không lặp prefix CHS trong nội dung chuyển khoản
+  assert.equal(formatTransferContent("CHS261227001", "0909123456"), "CHS261227001 0909123456");
+  assert.equal(formatTransferContent(sampleId, "0909123456"), "CHS 90ABCDEF 0909123456");
+
+  // Validate và chuẩn hóa mã đơn nhập vào
+  assert.equal(normalizeBookingCodeInput(" #chs-261227-001 "), "CHS261227001");
+  assert.equal(isValidBookingCodeInput("#CHS261227001"), true);
+  assert.equal(isValidBookingCodeInput("90ABCDEF"), true);
+  assert.equal(isValidBookingCodeInput(sampleId), true);
+  assert.equal(isValidBookingCodeInput("ABC"), false);
+
+  // Tự tăng STT theo ngày thông qua Counter atomic
+  resetInMemoryBookingCounters();
+  const seqMap = new Map();
+  const restore = stubMethods([
+    [Counter, "findOneAndUpdate", async (filter) => {
+      const next = (seqMap.get(filter._id) || 0) + 1;
+      seqMap.set(filter._id, next);
+      return { _id: filter._id, seq: next };
+    }],
+  ]);
+  try {
+    const code1 = await generateNextBookingCode(new Date("2026-12-27T02:00:00.000Z"));
+    const code2 = await generateNextBookingCode(new Date("2026-12-27T03:00:00.000Z"));
+    const codeNextDay = await generateNextBookingCode(new Date("2026-12-28T02:00:00.000Z"));
+    assert.equal(code1, "CHS261227001");
+    assert.equal(code2, "CHS261227002");
+    assert.equal(codeNextDay, "CHS261228001");
+  } finally {
+    restore();
+  }
+});
+
+test("frontendUrl: luôn chuẩn hóa domain *.onrender.com về tên miền chính caohienstudio.vn", () => {
+  const prevFrontendUrl = process.env.FRONTEND_URL;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevRender = process.env.RENDER;
+
+  try {
+    assert.equal(isOnRenderUrl("https://caohienstudio.onrender.com"), true);
+    assert.equal(isOnRenderUrl("https://caohienstudio.vn"), false);
+
+    process.env.FRONTEND_URL = "https://caohienstudio.onrender.com/";
+    assert.equal(resolveFrontendUrl(), PUBLIC_FRONTEND_URL);
+
+    process.env.FRONTEND_URL = "https://caohienstudio.vn/";
+    assert.equal(resolveFrontendUrl(), "https://caohienstudio.vn");
+
+    process.env.FRONTEND_URL = "http://localhost:5173/";
+    assert.equal(resolveFrontendUrl(), "http://localhost:5173");
+
+    delete process.env.FRONTEND_URL;
+    process.env.NODE_ENV = "production";
+    assert.equal(resolveFrontendUrl(), PUBLIC_FRONTEND_URL);
+  } finally {
+    if (prevFrontendUrl === undefined) delete process.env.FRONTEND_URL;
+    else process.env.FRONTEND_URL = prevFrontendUrl;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevRender === undefined) delete process.env.RENDER;
+    else process.env.RENDER = prevRender;
+  }
 });

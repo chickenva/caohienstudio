@@ -1,84 +1,55 @@
 /**
  * AIChatWidget.jsx
  * Widget chatbot AI nổi góc màn hình, tích hợp Gemini API qua backend.
+ * Đồng bộ đầy đủ với luồng website hiện tại: điều hướng SPA trực tiếp khi khách bấm link nội bộ,
+ * lọc lịch sử chat sạch, hỗ trợ làm mới cuộc trò chuyện và phím Escape.
  */
 import React, { useState, useRef, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   SendOutlined,
   CloseOutlined,
-  RobotOutlined,
   UserOutlined,
   ExclamationCircleOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
+  ReloadOutlined,
 } from "@ant-design/icons";
 import axios from "axios";
+import { API_URL as BASE_API_URL } from "../config/api";
+import { renderChatMarkdown } from "../utils/chatMarkdown";
 import "./AIChatWidget.css";
 
 // ==========================================
-// Render Markdown đơn giản thành HTML an toàn (escape HTML trước để chống XSS)
-// ==========================================
-function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-// Chuyển một số cú pháp Markdown phổ biến thành HTML sau khi đã escape HTML.
-function renderMarkdown(text) {
-  if (!text) return "";
-  let html = escapeHtml(text)
-    // Bold
-    .replace(/\*\*(.*?)\*\*/g, "<strong>$1</strong>")
-    // Italic
-    .replace(/(?<!\*)\*(?!\*)(.*?)(?<!\*)\*(?!\*)/g, "<em>$1</em>")
-    // Unordered list items
-    .replace(/^[-•]\s+(.+)$/gm, "<li>$1</li>")
-    // Ordered list items
-    .replace(/^\d+\.\s+(.+)$/gm, "<li>$1</li>")
-    // Line breaks
-    .replace(/\n/g, "<br/>");
-
-  // Wrap consecutive <li> in <ul>
-  html = html.replace(/((?:<li>.*?<\/li>(?:<br\/>)?)+)/g, (match) => {
-    const cleaned = match.replace(/<br\/>/g, "");
-    return `<ul>${cleaned}</ul>`;
-  });
-
-  return html;
-}
-
-// ==========================================
-// Các câu hỏi nhanh giúp khách bắt đầu cuộc trò chuyện
+// Các câu hỏi nhanh đồng bộ với tính năng website hiện tại
 // ==========================================
 const QUICK_ACTIONS = [
-  { label: "📸 Gói chụp", message: "Studio có những gói chụp ảnh nào? Giá cả thế nào?" },
-  { label: "🎨 Concept chụp", message: "Gợi ý concept chụp ảnh cưới đẹp và trang phục phù hợp" },
-  { label: "📅 Ngày tốt", message: "Tư vấn ngày tốt để chụp ảnh cưới và tổ chức đám cưới" },
-  { label: "📋 Chuẩn bị", message: "Cần chuẩn bị những gì trước buổi chụp ảnh?" },
+  { label: "📸 Gói dịch vụ & giá", message: "Studio có những gói chụp ảnh, quay phim nào và giá cả thế nào?" },
+  { label: "🚗 Phụ thu di chuyển", message: "Chụp ngoại cảnh có tính phụ thu di chuyển thế nào?" },
+  { label: "🗓️ Cách đặt lịch", message: "Hướng dẫn cách đặt lịch chụp và thanh toán cọc tại studio" },
+  { label: "🔍 Tra cứu đơn", message: "Làm sao để tra cứu đơn đặt lịch và xem hợp đồng điện tử?" },
+  { label: "🛡️ Cọc & dời lịch", message: "Chính sách đặt cọc, hủy lịch và dời lịch của studio như thế nào?" },
+  { label: "🎨 Concept & chuẩn bị", message: "Gợi ý concept chụp ảnh cưới đẹp và cần chuẩn bị gì trước buổi chụp?" },
 ];
 
-const WELCOME_MESSAGE = {
+const createWelcomeMessage = () => ({
   role: "assistant",
   content:
-    "Xin chào! 👋 Tôi là **Trợ lý Cao Hiển**, luôn sẵn sàng hỗ trợ bạn.\n\nTôi có thể tư vấn cho bạn về:\n- 📸 Các gói chụp ảnh & bảng giá\n- 🎨 Gợi ý concept, trang phục, địa điểm\n- 📅 Tư vấn ngày tốt, phong tục cưới hỏi\n- 📋 Checklist chuẩn bị trước buổi chụp\n\nBạn cần tư vấn gì ạ? 😊",
+    "Xin chào! 👋 Tôi là **Trợ lý Cao Hiển**, luôn sẵn sàng hỗ trợ bạn.\n\nTôi có thể tư vấn nhanh cho bạn về:\n- 📸 Các gói chụp/quay & bảng giá chi tiết\n- 🚗 Phụ thu di chuyển ngoại cảnh (7 bậc) & địa điểm chụp\n- 🗓️ Đặt lịch online (không cần tài khoản), xem hợp đồng & [Tra cứu đơn](/track-booking)\n- 🛡️ Chính sách đặt cọc 30%, hủy/dời lịch & thời gian nhận ảnh/phim\n- 🎨 Gợi ý concept, ngày tốt & checklist chuẩn bị trước buổi chụp\n\nBạn cần tư vấn nội dung nào ạ? 😊",
   timestamp: new Date().toISOString(),
-};
+});
 
-const API_URL = `${import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api")}/ai-chat`;
+const CHAT_API_URL = `${BASE_API_URL}/ai-chat`;
 
 // ==========================================
 // Component chính của widget chat AI
 // ==========================================
-// Widget chat nổi dùng API AI backend để tư vấn khách hàng.
 const AIChatWidget = () => {
+  const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
-  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
+  const [messages, setMessages] = useState(() => [createWelcomeMessage()]);
   const [inputValue, setInputValue] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [showBadge, setShowBadge] = useState(false);
@@ -113,26 +84,70 @@ const AIChatWidget = () => {
   }, [isOpen]);
 
   // Nhóm hàm mở/đóng khung chat
-  const handleOpen = () => {
+  const handleOpen = useCallback(() => {
     setIsOpen(true);
     setIsClosing(false);
     setShowBadge(false);
-  };
+  }, []);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setIsClosing(true);
     setTimeout(() => {
       setIsOpen(false);
       setIsClosing(false);
       setIsMaximized(false);
     }, 250);
-  };
+  }, []);
 
   const handleToggle = () => {
     if (isOpen) {
       handleClose();
     } else {
       handleOpen();
+    }
+  };
+
+  // Bắt đầu cuộc trò chuyện mới
+  const handleResetChat = () => {
+    if (isLoading) return;
+    setMessages([createWelcomeMessage()]);
+    setHasInteracted(false);
+    setInputValue("");
+    setTimeout(() => inputRef.current?.focus(), 100);
+  };
+
+  // Hỗ trợ phím Escape để thu nhỏ hoặc đóng khung chat
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        if (isMaximized) {
+          setIsMaximized(false);
+        } else {
+          handleClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isOpen, isMaximized, handleClose]);
+
+  // Xử lý click link nội bộ trong nội dung phản hồi AI bằng React Router (SPA navigation)
+  const handleMessagesClick = (e) => {
+    const link = e.target.closest("a[data-internal-link]");
+    if (!link) return;
+    const targetPath = link.getAttribute("data-internal-link");
+    if (!targetPath) return;
+
+    e.preventDefault();
+    navigate(targetPath);
+
+    // Nếu đang phóng to toàn màn hình hoặc trên màn hình nhỏ thì đóng/thu gọn chat để thấy ngay trang đích
+    if (isMaximized) {
+      setIsMaximized(false);
+    }
+    if (window.innerWidth <= 768) {
+      handleClose();
     }
   };
 
@@ -144,6 +159,11 @@ const AIChatWidget = () => {
     setHasInteracted(true);
     setInputValue("");
 
+    // Chỉ giữ lịch sử hợp lệ (bỏ lời chào ban đầu & bỏ các thông báo lỗi)
+    const history = messages
+      .filter((m, idx) => idx > 0 && (m.role === "user" || m.role === "assistant"))
+      .map((m) => ({ role: m.role, content: m.content }));
+
     // Add user message
     const userMsg = {
       role: "user",
@@ -154,12 +174,7 @@ const AIChatWidget = () => {
     setIsLoading(true);
 
     try {
-      // Build history (skip welcome message)
-      const history = messages
-        .filter((_, idx) => idx > 0)
-        .map((m) => ({ role: m.role, content: m.content }));
-
-      const response = await axios.post(API_URL, {
+      const response = await axios.post(CHAT_API_URL, {
         message: trimmed,
         history,
       });
@@ -232,10 +247,22 @@ const AIChatWidget = () => {
                 <span>Luôn sẵn sàng hỗ trợ</span>
               </div>
             </div>
+            {hasInteracted && (
+              <button
+                className="ai-chat-header-reset"
+                onClick={handleResetChat}
+                disabled={isLoading}
+                aria-label="Cuộc trò chuyện mới"
+                title="Cuộc trò chuyện mới"
+              >
+                <ReloadOutlined />
+              </button>
+            )}
             <button
               className="ai-chat-header-maximize"
               onClick={() => setIsMaximized(!isMaximized)}
               aria-label={isMaximized ? "Thu nhỏ" : "Phóng to"}
+              title={isMaximized ? "Thu nhỏ" : "Phóng to"}
             >
               {isMaximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
             </button>
@@ -243,13 +270,18 @@ const AIChatWidget = () => {
               className="ai-chat-header-close"
               onClick={handleClose}
               aria-label="Đóng chat"
+              title="Đóng chat"
             >
               <CloseOutlined />
             </button>
           </div>
 
           {/* Messages */}
-          <div className="ai-chat-messages" ref={messagesContainerRef}>
+          <div
+            className="ai-chat-messages"
+            ref={messagesContainerRef}
+            onClick={handleMessagesClick}
+          >
             {/* Welcome block (only if no interaction yet) */}
             {!hasInteracted && (
               <div className="ai-chat-welcome">
@@ -258,7 +290,7 @@ const AIChatWidget = () => {
                 <p>
                   Tôi là trợ lý AI của Cao Hiển Studio.
                   <br />
-                  Hãy hỏi tôi bất cứ điều gì về dịch vụ studio nhé!
+                  Hãy hỏi tôi bất cứ điều gì về dịch vụ, đặt lịch &amp; chính sách studio nhé!
                 </p>
               </div>
             )}
@@ -282,7 +314,7 @@ const AIChatWidget = () => {
                     <div
                       className="ai-chat-msg-bubble"
                       dangerouslySetInnerHTML={{
-                        __html: renderMarkdown(msg.content),
+                        __html: renderChatMarkdown(msg.content),
                       }}
                     />
                     <div className="ai-chat-msg-time">
@@ -335,6 +367,7 @@ const AIChatWidget = () => {
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleKeyDown}
                 placeholder="Nhập câu hỏi của bạn..."
+                maxLength={1000}
                 rows={1}
                 disabled={isLoading}
               />
@@ -351,25 +384,26 @@ const AIChatWidget = () => {
         </div>
       )}
 
-      {/* Floating Action Button */}
-      <button
-        className="ai-chat-fab"
-        onClick={handleToggle}
-        aria-label={isOpen ? "Đóng chat" : "Mở chat tư vấn AI"}
-        id="ai-chat-fab"
-      >
-        {isOpen ? (
-          <CloseOutlined className="fab-close-icon" />
-        ) : (
-          <>
-            <span className="fab-icon">✨</span>
-            {showBadge && <span className="ai-chat-fab-badge" />}
-          </>
-        )}
-      </button>
+      {/* Floating Action Button (ẩn khi đang phóng to toàn màn hình để không che nút gửi) */}
+      {!(isOpen && isMaximized) && (
+        <button
+          className={`ai-chat-fab ${isOpen ? "ai-chat-fab-open" : ""}`}
+          onClick={handleToggle}
+          aria-label={isOpen ? "Đóng chat" : "Mở chat tư vấn AI"}
+          id="ai-chat-fab"
+        >
+          {isOpen ? (
+            <CloseOutlined className="fab-close-icon" />
+          ) : (
+            <>
+              <span className="fab-icon">✨</span>
+              {showBadge && <span className="ai-chat-fab-badge" />}
+            </>
+          )}
+        </button>
+      )}
     </>
   );
 };
 
 export default AIChatWidget;
-

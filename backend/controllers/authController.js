@@ -53,6 +53,21 @@ const issueOtp = async (email, subject, description) => {
   return otpCode;
 };
 
+/**
+ * Tài khoản đã được khách tự đăng ký (hoặc Admin tạo tài khoản quản trị).
+ * Hồ sơ khách do Admin tạo khi đặt lịch hộ (is_registered = false hoặc email tạm
+ * @caohienstudio.local) KHÔNG được coi là tài khoản: không đăng nhập, không quên/đổi mật khẩu.
+ */
+const isRegisteredAccount = (user) => {
+  if (!user) return false;
+  if (user.is_registered === false) return false;
+  return !String(user.email || "").toLowerCase().endsWith("@caohienstudio.local");
+};
+exports.isRegisteredAccount = isRegisteredAccount;
+
+const UNREGISTERED_ACCOUNT_MESSAGE =
+  "Email này chưa đăng ký tài khoản. Nếu bạn từng đặt lịch tại Studio, vui lòng Đăng ký bằng email này để kích hoạt tài khoản và xem lại đơn.";
+
 const respondOtpSendError = (res, error, fallbackMessage) => {
   const response = { message: error.publicMessage || fallbackMessage };
   if (process.env.NODE_ENV !== "production") response.error = error.message;
@@ -109,18 +124,28 @@ exports.register = async (req, res) => {
 
     // Kiểm tra email đã tồn tại
     const existingUser = await User.findOne({ email });
-    if (existingUser) {
+    if (existingUser && (isRegisteredAccount(existingUser) || existingUser.role !== "CUSTOMER")) {
       return res.status(400).json({ message: "Email đã tồn tại!" });
     }
 
-    // Mã hóa mật khẩu và tạo tài khoản
     const hashedPassword = await bcrypt.hash(password, 10);
-    const createdUser = await User.create({
-      full_name:     fullName,
-      phone,
-      email,
-      password_hash: hashedPassword,
-    });
+    let createdUser;
+    if (existingUser) {
+      // Kích hoạt hồ sơ khách do Admin tạo khi đặt lịch hộ → giữ nguyên _id để các đơn cũ vẫn liên kết
+      existingUser.full_name     = fullName;
+      existingUser.phone         = phone;
+      existingUser.password_hash = hashedPassword;
+      existingUser.is_registered = true;
+      createdUser = await existingUser.save();
+    } else {
+      createdUser = await User.create({
+        full_name:     fullName,
+        phone,
+        email,
+        password_hash: hashedPassword,
+        is_registered: true,
+      });
+    }
 
     // Liên kết các đơn đặt lịch vãng lai trước đây có cùng email về tài khoản mới
     await Booking.updateMany(
@@ -197,6 +222,10 @@ exports.login = async (req, res) => {
       return res.status(400).json({ message: "Email hoặc mật khẩu không đúng!" });
     }
 
+    if (!isRegisteredAccount(user)) {
+      return res.status(400).json({ message: UNREGISTERED_ACCOUNT_MESSAGE, code: "ACCOUNT_NOT_REGISTERED" });
+    }
+
     if (!user.is_active) {
       return res.status(403).json({
         message: "Tài khoản của bạn đã bị khóa đăng nhập. Vui lòng liên hệ quản trị viên.",
@@ -269,6 +298,11 @@ exports.resetPassword = async (req, res) => {
       if (!targetUser) {
         return res.status(404).json({ message: "Không tìm thấy tài khoản với email này!" });
       }
+    }
+
+    // Hồ sơ khách do Admin tạo không được "đặt lại mật khẩu" — tránh vô tình tạo tài khoản mới
+    if (!isRegisteredAccount(targetUser)) {
+      return res.status(404).json({ message: UNREGISTERED_ACCOUNT_MESSAGE, code: "ACCOUNT_NOT_REGISTERED" });
     }
 
     if (!PASSWORD_REGEX.test(newPassword)) {
@@ -358,7 +392,7 @@ exports.sendRegisterOtp = async (req, res) => {
     }
 
     const existingUser = await User.findOne({ email });
-    if (existingUser) {
+    if (existingUser && (isRegisteredAccount(existingUser) || existingUser.role !== "CUSTOMER")) {
       return res.status(400).json({ message: "Email đã được sử dụng!" });
     }
 
@@ -390,6 +424,9 @@ exports.forgotPassword = async (req, res) => {
     const user = await User.findOne({ email });
     if (!user) {
       return res.status(404).json({ message: "Không tìm thấy tài khoản với email này!" });
+    }
+    if (!isRegisteredAccount(user)) {
+      return res.status(404).json({ message: UNREGISTERED_ACCOUNT_MESSAGE, code: "ACCOUNT_NOT_REGISTERED" });
     }
 
     await issueOtp(

@@ -148,6 +148,17 @@ Cao Hiển Studio là một studio nhiếp ảnh chuyên nghiệp tại **Bến 
   * Xóa các file không còn sử dụng (`backend/config/db.js`, `driveRoutes.js`/`driveController.js`, 2 script seed cũ, 12 file/component chết và asset mẫu Vite ở frontend), xử lý sạch toàn bộ cảnh báo ESLint backend (0 errors, 0 warnings) và `no-unused-vars` frontend (0).
   * Bổ sung 9 unit test bảo mật, nghiệp vụ & chuẩn hóa mã đơn (`backend/tests/authAndBookingAudit.test.js`) và đồng bộ mã đơn 8 ký tự `#XXXXXXXX` giữa Khách hàng, Quản trị, Email và Hợp đồng PDF (`backend/utils/bookingCode.js` & `frontend/src/utils/bookingStatus.js`), nâng tổng số test lên **38/38 backend + 5/5 frontend**, đồng bộ đầy đủ tài liệu tổng hợp tại `README.md`.
 
+#### Vá lỗi phiên đăng nhập & tài khoản khách đặt hộ
+* **Tự động đăng xuất khi JWT hết hạn (frontend):**
+  * `frontend/src/utils/authSession.js`: giải mã `exp` của JWT, hàm `clearAuthSession()` xóa `token`/`user` và phát sự kiện `auth:logout`; axios interceptor toàn cục tự đăng xuất khi request mang token đang lưu bị trả về 401.
+  * `frontend/src/components/AuthSessionWatcher.jsx` (gắn trong `App.jsx`): hẹn giờ theo `exp`, kiểm tra lại khi tab được focus/hiển thị, đồng bộ đăng xuất giữa các tab; thông báo "Phiên đăng nhập đã hết hạn" và chuyển về `/login` nếu đang ở `/admin/*`, `/customer/*`, `/booking/confirm` (khách được quay lại trang cũ qua `returnTo`); trang công khai chỉ cập nhật lại header.
+  * `AdminLayout.jsx` chặn token hết hạn ngay khi vào trang quản trị; `CustomerLayout.jsx` lắng nghe `auth:logout` để cập nhật header.
+* **Chặn hồ sơ khách do Admin đặt hộ bị biến thành tài khoản qua "Quên mật khẩu" (backend):**
+  * `User.is_registered` (mặc định `true`); hồ sơ do `createBookingByAdmin` tạo được gán `is_registered: false`.
+  * `authController.isRegisteredAccount()` coi hồ sơ là chưa đăng ký khi `is_registered === false` hoặc email kết thúc bằng `@caohienstudio.local` → chặn `login`, `forgot-password`, `reset-password` (mã `ACCOUNT_NOT_REGISTERED`) kèm hướng dẫn đăng ký.
+  * `send-register-otp` và `register` cho phép email của hồ sơ chưa đăng ký và kích hoạt chính hồ sơ đó (giữ `_id` để đơn cũ vẫn liên kết; cập nhật họ tên, SĐT, mật khẩu).
+  * Hạn chế: hồ sơ đặt hộ tạo trước bản vá dùng email thật không có cờ nên vẫn được coi là tài khoản; cần đặt `is_registered: false` thủ công trong MongoDB nếu muốn chặn.
+
 ---
 
 ### 🚀 Giai đoạn 2: Hoàn thiện tính năng Studio & Mở rộng hệ thống

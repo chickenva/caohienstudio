@@ -144,7 +144,7 @@ const buildContractData = (booking, overrides = {}) => {
     : rawCustomerEmail;
 
   const data = {
-    booking_code: formatBookingCode(booking._id),
+    booking_code: formatBookingCode(booking),
     customer_name: String(booking.customer_full_name || customer.full_name || "").trim(),
     customer_email: safeCustomerEmail,
     customer_phone: String(booking.customer_phone || customer.phone || "").trim(),

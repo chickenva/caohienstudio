@@ -7,6 +7,7 @@ import { Layout, Menu, Button, message, Avatar, Dropdown, Tooltip, Switch } from
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import axios from "axios";
 import Logo from "../Logo";
+import { decodeJwtPayload, isTokenExpired, clearAuthSession } from "../../utils/authSession";
 import {
   DashboardOutlined,
   UserOutlined,
@@ -29,18 +30,6 @@ import {
 } from "@ant-design/icons";
 
 const API_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "http://localhost:5000/api" : "https://caohienstudio-api.onrender.com/api");
-
-const decodeJwtPayload = (token) => {
-  try {
-    const segment = token?.split(".")?.[1];
-    if (!segment) return null;
-    const base64 = segment.replace(/-/g, "+").replace(/_/g, "/");
-    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
-    return JSON.parse(atob(padded));
-  } catch {
-    return null;
-  }
-};
 
 const { Sider, Content } = Layout;
 
@@ -76,6 +65,13 @@ const AdminLayout = () => {
     const savedUser = localStorage.getItem("user");
 
     if (!token || !savedUser) {
+      navigate("/login", { replace: true });
+      return;
+    }
+
+    // Token đã hết hạn → xóa phiên (AuthSessionWatcher sẽ thông báo) và về trang đăng nhập
+    if (isTokenExpired(token)) {
+      clearAuthSession("expired");
       navigate("/login", { replace: true });
       return;
     }

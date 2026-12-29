@@ -171,7 +171,8 @@ test("TC1: Khách đã đăng nhập gửi yêu cầu đặt lịch STUDIO lưu 
 
     assert.equal(res.statusCode, 201);
     assert.equal(res.body.status, "REQUESTED");
-    assert.equal(res.body.booking_code, savedBookingId.slice(-8).toUpperCase());
+    assert.match(res.body.booking_code, /^CHS\d{6}\d{3,}$/);
+    assert.equal(res.body.booking_code, savedDoc.booking_code);
     assert.equal(savedDoc.note, "Muốn chụp thêm 2 bộ áo dài cùng ba mẹ");
     assert.equal(savedDoc.location, "Cao Hiển Studio");
     assert.equal(savedDoc.travel_surcharge_amount, 0);

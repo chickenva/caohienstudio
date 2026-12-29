@@ -8,6 +8,17 @@ const mongoose = require("mongoose");
 
 const bookingSchema = new mongoose.Schema(
   {
+    // Mã đơn đặt lịch có logic: CHS + YYMMDD (ngày tạo theo giờ VN) + số thứ tự trong ngày (001, 002...)
+    // Dùng sparse unique để tương thích ngược với các đơn cũ chưa có trường này.
+    booking_code: {
+      type:      String,
+      trim:      true,
+      uppercase: true,
+      unique:    true,
+      sparse:    true,
+      index:     true,
+    },
+
     // Tài khoản khách hàng (có thể trống với đơn đặt lịch không cần đăng nhập).
     customer_id: {
       type:     mongoose.Schema.Types.ObjectId,
@@ -169,6 +180,9 @@ const bookingSchema = new mongoose.Schema(
 
     // Ghi chú từ khách hàng khi đặt lịch
     note: { type: String, default: "" },
+
+    // Lý do hủy đơn (không bắt buộc — do khách hoặc admin nhập khi hủy)
+    cancel_reason: { type: String, default: "", trim: true },
 
     // ==========================================
     // HỢP ĐỒNG

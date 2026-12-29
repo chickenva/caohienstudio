@@ -7,6 +7,7 @@ const mongoose           = require("mongoose");
 const PublicGallery      = require("../models/PublicGallery");
 const Category           = require("../models/Category");
 const googleDriveService = require("../services/googleDriveService");
+const { resolveFrontendUrl, PUBLIC_FRONTEND_URL } = require("../utils/frontendUrl");
 
 // Header cache cho public endpoint — cache 60s, stale-while-revalidate 5 phút
 const PUBLIC_CACHE_HEADER = "public, max-age=60, stale-while-revalidate=300";
@@ -33,7 +34,7 @@ const escapeHtml = (value = "") =>
 const isLocalHost = (host = "") => /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(host).trim());
 
 const resolveFrontendBaseUrl = () =>
-  String(process.env.FRONTEND_URL || "https://caohienstudio.vn").trim().replace(/\/+$/, "");
+  resolveFrontendUrl(PUBLIC_FRONTEND_URL);
 
 const resolveBackendBaseUrl = (req) => {
   if (process.env.BACKEND_URL) {

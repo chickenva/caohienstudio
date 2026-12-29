@@ -48,7 +48,7 @@ const setupCronJobs = () => {
       });
 
       for (const booking of todayBookings) {
-        const adminEmail = process.env.ADMIN_EMAIL;
+        const adminEmail = process.env.CONTACT_RECEIVER_EMAIL || process.env.ADMIN_EMAIL;
         if (adminEmail) await mailService.sendReminderToAdminEmail(booking, adminEmail);
       }
       console.log(`[CRON] Đã gửi nhắc nhở cho Admin về ${todayBookings.length} lịch chụp hôm nay.`);

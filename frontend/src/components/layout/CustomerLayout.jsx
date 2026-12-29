@@ -29,6 +29,7 @@ import {
 import AIChatWidget from "../AIChatWidget";
 import Logo from "../Logo";
 import PromoBanner from "../PromoBanner";
+import { AUTH_LOGOUT_EVENT } from "../../utils/authSession";
 
 // Design System đồng bộ (Light Luxury)
 const PRIMARY_COLOR = "#BFA16A";
@@ -125,6 +126,13 @@ const CustomerLayout = () => {
       setUser(null);
     }
   }, [location.pathname, navigate]);
+
+  // Phiên bị xóa (token hết hạn / 401 / tab khác đăng xuất) → cập nhật header ngay
+  useEffect(() => {
+    const handleAuthLogout = () => setUser(null);
+    window.addEventListener(AUTH_LOGOUT_EVENT, handleAuthLogout);
+    return () => window.removeEventListener(AUTH_LOGOUT_EVENT, handleAuthLogout);
+  }, []);
 
   const handleLogout = () => {
     localStorage.removeItem("token");

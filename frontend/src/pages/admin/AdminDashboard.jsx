@@ -92,7 +92,7 @@ const AdminDashboard = () => {
       title: "MÃ ĐƠN",
       dataIndex: "_id",
       key: "_id",
-      width: 125,
+      width: 155,
       render: (id, record) => (
         <Text code style={{ fontWeight: 700 }}>
           {formatBookingCodeWithHash(record || id)}

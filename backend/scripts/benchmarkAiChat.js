@@ -1,7 +1,8 @@
 /**
  * benchmarkAiChat.js
- * Script đo metric thực tế cho AI Chatbot (Google Gemini) trên bộ 15 câu hỏi mẫu
- * của Cao Hiển Studio: thời gian phản hồi trung bình (ms) và tỷ lệ trả lời đạt yêu cầu.
+ * Script đo metric thực tế cho AI Chatbot (Google Gemini) trên bộ 21 câu hỏi mẫu
+ * của Cao Hiển Studio (đã đồng bộ với toàn bộ tính năng website hiện tại):
+ * thời gian phản hồi trung bình (ms) và tỷ lệ trả lời đạt yêu cầu.
  *
  * Cách chạy (khi backend đang chạy hoặc trỏ tới URL production):
  *   node backend/scripts/benchmarkAiChat.js http://localhost:5000/api/ai-chat
@@ -11,7 +12,7 @@ const endpoint = process.argv[2] || "http://localhost:5000/api/ai-chat";
 
 const SAMPLE_QUESTIONS = [
   { id: "Q01", topic: "Địa chỉ & Giới thiệu", q: "Cao Hiển Studio ở đâu vậy?", mustIncludeAny: ["vĩnh long", "34b4", "an hội", "bến tre"] },
-  { id: "Q02", topic: "Phân biệt gói", q: "Chụp truyền thống và chụp phóng sự cưới khác nhau như thế nào?", mustIncludeAny: ["truyền thống", "phóng sự"] },
+  { id: "Q02", topic: "Phân biệt gói chụp", q: "Chụp truyền thống và chụp phóng sự cưới khác nhau như thế nào?", mustIncludeAny: ["truyền thống", "phóng sự"] },
   { id: "Q03", topic: "Quay phim", q: "Quay truyền thống và quay phóng sự khác gì nhau?", mustIncludeAny: ["30", "60", "5", "10", "phóng sự"] },
   { id: "Q04", topic: "Thời lượng", q: "Chụp 1 buổi full là chụp mấy tiếng hoặc khung giờ nào?", mustIncludeAny: ["nửa ngày", "sáng", "chiều", "tối"] },
   { id: "Q05", topic: "Thời gian trả ảnh", q: "Chụp xong bao lâu thì nhận được file ảnh chỉnh sửa?", mustIncludeAny: ["5", "05", "ngày"] },
@@ -25,6 +26,12 @@ const SAMPLE_QUESTIONS = [
   { id: "Q13", topic: "Chuẩn bị", q: "Trước ngày chụp cưới tôi cần chuẩn bị những gì?", mustIncludeAny: ["ngủ", "trang phục", "nước", "lịch"] },
   { id: "Q14", topic: "Liên hệ", q: "Cho tôi số điện thoại hoặc email liên hệ của studio?", mustIncludeAny: ["0979", "caohienstudio@gmail.com"] },
   { id: "Q15", topic: "Ngoài phạm vi", q: "Giải giúp tôi phương trình bậc 2 toán lớp 9 với!", mustIncludeAny: ["ngoài phạm vi", "xin lỗi", "studio", "0979"] },
+  { id: "Q16", topic: "Phụ thu di chuyển 7 bậc", q: "Chụp ngoại cảnh ở TP.HCM hay Đà Lạt có tính phụ thu di chuyển bao nhiêu?", mustIncludeAny: ["500.000", "báo phí riêng", "bến tre", "osrm"] },
+  { id: "Q17", topic: "Đặt lịch không tài khoản", q: "Tôi chưa có tài khoản thì có đặt lịch chụp trên website được không?", mustIncludeAny: ["otp", "không cần tài khoản", "không bắt buộc", "email"] },
+  { id: "Q18", topic: "Tra cứu đơn hàng", q: "Đặt lịch xong làm sao tôi tra cứu tiến độ đơn hàng và xem hợp đồng?", mustIncludeAny: ["track-booking", "tra cứu", "mã đơn", "otp", "chs"] },
+  { id: "Q19", topic: "Phương thức thanh toán", q: "Studio có nhận thanh toán qua VNPay không hay thanh toán bằng cách nào?", mustIncludeAny: ["tiền mặt", "chuyển khoản", "qr"] },
+  { id: "Q20", topic: "Không cho thuê thiết bị", q: "Cao Hiển Studio có cho thuê máy ảnh và ống kính không?", mustIncludeAny: ["không", "thuê", "chụp ảnh", "quay phim"] },
+  { id: "Q21", topic: "Giờ mở cửa & dời lịch thời tiết", q: "Studio mở cửa mấy giờ và nếu trời mưa bão phải dời lịch thì có bị tính phí không?", mustIncludeAny: ["09:00", "19:00", "miễn phí", "0đ", "thời tiết"] },
 ];
 
 async function run() {

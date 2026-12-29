@@ -32,7 +32,17 @@ const bcrypt = require("bcryptjs");
 const mailService = require("../services/mailService");
 const { sendOtpEmail } = require("../services/emailSender");
 const { generateQrDataUrl } = require("../utils/qrCode");
-const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
+const {
+  LEGACY_SHORT_CODE_REGEX,
+  OBJECT_ID_REGEX,
+  generateNextBookingCode,
+  normalizeBookingCodeInput,
+  isValidBookingCodeInput,
+  formatBookingCode,
+  formatBookingCodeWithHash,
+  formatTransferContent,
+} = require("../utils/bookingCode");
+const { resolveFrontendUrl } = require("../utils/frontendUrl");
 const {
   generateBookingContractPdf,
   uploadBookingContractPdf,
@@ -190,7 +200,7 @@ const buildBookingResponse = async (booking, options = {}) => {
 
   const result = {
     ...bookingObj,
-    booking_code: formatBookingCode(bookingObj._id),
+    booking_code: formatBookingCode(bookingObj),
     schedule_phase: computeSchedulePhase(bookingObj),
     total_amount: paymentSummary.total_amount,
     paid_amount: paymentSummary.paid_amount,
@@ -519,6 +529,9 @@ exports.createBookingRequest = async (req, res) => {
     if (!shooting_type || !["STUDIO", "OUTDOOR"].includes(shooting_type)) {
       return res.status(400).json({ message: "Hình thức chụp không hợp lệ. Chọn STUDIO hoặc OUTDOOR." });
     }
+    if (shooting_type === "OUTDOOR" && !String(location || "").trim()) {
+      return res.status(400).json({ message: "Vui lòng nhập địa điểm chụp ngoại cảnh." });
+    }
     if (shooting_session && !VALID_SHOOTING_SESSIONS.includes(shooting_session)) {
       return res.status(400).json({ message: "Buổi chụp không hợp lệ." });
     }
@@ -592,10 +605,10 @@ exports.createBookingRequest = async (req, res) => {
 
     if (activeBooking) {
       return res.status(400).json({
-        message: `Bạn đang có một đơn đặt lịch (mã: ${formatBookingCodeWithHash(activeBooking._id)}) đang được xử lý. Vui lòng hoàn thành hoặc hủy đơn cũ trước khi đặt lịch mới.`,
+        message: `Bạn đang có một đơn đặt lịch (mã: ${formatBookingCodeWithHash(activeBooking)}) đang được xử lý. Vui lòng hoàn thành hoặc hủy đơn cũ trước khi đặt lịch mới.`,
         code: "HAS_PENDING_BOOKING",
         booking_id: activeBooking._id,
-        booking_code: formatBookingCode(activeBooking._id),
+        booking_code: formatBookingCode(activeBooking),
       });
     }
 
@@ -734,9 +747,12 @@ exports.createBookingRequest = async (req, res) => {
     const totalAmount = mainServiceTotal + addonTotalPrice + travelSurchargeAmount;
     const depositPercent = 30;
     const depositAmount = Math.round((totalAmount * depositPercent) / 100);
-    const finalLocation = shooting_type === "STUDIO" ? STUDIO_LOCATION : (location || "");
+    const finalLocation = shooting_type === "STUDIO" ? STUDIO_LOCATION : String(location || "").trim();
+
+    const generatedBookingCode = await generateNextBookingCode();
 
     const newBooking = new Booking({
+      booking_code: generatedBookingCode,
       customer_id: resolvedCustomerId,
       customer_full_name: accountCustomer?.full_name || guestCustomer?.full_name,
       customer_email: accountCustomer?.email || guestCustomer?.email,
@@ -794,7 +810,7 @@ exports.createBookingRequest = async (req, res) => {
     return res.status(201).json({
       message: "Yêu cầu đặt lịch đã được gửi thành công. Studio sẽ liên hệ để tư vấn và chốt buổi, giờ chụp.",
       booking_id: booking._id,
-      booking_code: formatBookingCode(booking._id),
+      booking_code: formatBookingCode(booking),
       status: booking.status,
       travel_estimate: travelEstimate,
     });
@@ -996,7 +1012,9 @@ exports.cancelMyBooking = async (req, res) => {
     }
 
     const previousStatus = booking.status;
+    const cancelReason = String(req.body?.reason || req.body?.cancel_reason || "").trim();
     booking.status = "CANCELED";
+    booking.cancel_reason = cancelReason;
     await booking.save();
 
     // Hủy payment nếu có
@@ -1009,19 +1027,25 @@ exports.cancelMyBooking = async (req, res) => {
       { status: "FAILED" },
     );
 
-    // Mục 5: Gửi thông báo hủy về cả Khách hàng và Admin
-    await mailService.sendBookingCanceledEmails(booking, getBookingCustomer(booking), {
-      canceledBy: "CUSTOMER",
-      previousStatus,
-    });
+    // Mục 5: Gửi thông báo hủy về cả Khách hàng và Admin (kèm lý do hủy nếu có)
+    const emailNotification = await mailService.sendBookingCanceledEmails(
+      booking,
+      getBookingCustomer(booking),
+      {
+        canceledBy: "CUSTOMER",
+        previousStatus,
+        reason: cancelReason,
+      },
+    );
 
     const result = await buildBookingResponse(booking, {
       includePayments: true,
     });
 
     return res.status(200).json({
-      message: "Hủy đơn đặt lịch thành công",
+      message: "Hủy yêu cầu đặt lịch thành công",
       booking: result,
+      email_notification: emailNotification,
     });
   } catch (error) {
     return res.status(500).json({
@@ -1067,6 +1091,7 @@ exports.getContractByToken = async (req, res) => {
 
     const paymentSummary = await buildBookingPaymentSummary(booking);
     const bookingObj = booking.toObject();
+    bookingObj.booking_code = formatBookingCode(bookingObj);
     bookingObj.customer_id = getBookingCustomer(booking);
     bookingObj.total_amount = paymentSummary.total_amount;
     bookingObj.paid_amount = paymentSummary.paid_amount;
@@ -1146,7 +1171,7 @@ exports.getContractPdfByToken = async (req, res) => {
       const contractDoc = await attachActualPaidForContract(booking);
       const generated = await generateBookingContractPdf(contractDoc);
       pdfBuffer = generated.buffer;
-      const bookingCode = String(booking._id).slice(-8).toUpperCase();
+      const bookingCode = formatBookingCode(booking);
       const generatedFileName = booking.contract_original_name || `Hop-dong-${bookingCode}.pdf`;
       uploadBookingContractPdf(pdfBuffer, bookingCode)
         .then(async (uploaded) => {
@@ -1165,7 +1190,7 @@ exports.getContractPdfByToken = async (req, res) => {
         .catch((err) => console.error("[getContractPdfByToken] Lỗi cập nhật lại file hợp đồng lên Cloudinary:", err.message));
     }
 
-    const fileName = String(booking.contract_original_name || `Hop-dong-${String(booking._id).slice(-8).toUpperCase()}.pdf`)
+    const fileName = String(booking.contract_original_name || `Hop-dong-${formatBookingCode(booking)}.pdf`)
       .replace(/[\r\n"]+/g, "_");
     res.set("Content-Type", "application/pdf");
     res.set("Content-Disposition", `${download === "1" ? "attachment" : "inline"}; filename="${fileName}"`);
@@ -1222,9 +1247,8 @@ exports.confirmContract = async (req, res) => {
         : Math.round((totalAmount * (booking.deposit_percent || 30)) / 100);
 
       // Tạo nội dung chuyển khoản gợi ý
-      const bookingCode = formatBookingCode(booking._id);
       const customerPhone = getBookingCustomer(booking).phone || "";
-      const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
+      const transferContent = formatTransferContent(booking, customerPhone);
 
       return res.status(200).json({
         message: "Bạn đã xác nhận hợp đồng trước đó. Vui lòng thanh toán tiền cọc để giữ lịch chính thức.",
@@ -1261,9 +1285,8 @@ exports.confirmContract = async (req, res) => {
     await booking.save();
 
     // Tạo nội dung chuyển khoản gợi ý cho khách
-    const bookingCode = formatBookingCode(booking._id);
     const customerPhone = getBookingCustomer(booking).phone || "";
-    const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
+    const transferContent = formatTransferContent(booking, customerPhone);
 
     return res.status(200).json({
       message: "Xác nhận hợp đồng thành công. Vui lòng thanh toán tiền cọc để giữ lịch.",
@@ -1427,6 +1450,8 @@ exports.createBookingForAdmin = async (req, res) => {
           password_hash,
           role: "CUSTOMER",
           is_active: true,
+          // Hồ sơ khách do Admin tạo — chưa phải tài khoản khách tự đăng ký
+          is_registered: false,
         });
       }
     }
@@ -1444,10 +1469,10 @@ exports.createBookingForAdmin = async (req, res) => {
 
     if (activeBooking) {
       return res.status(400).json({
-        message: `Khách hàng đang có đơn hàng (mã: ${formatBookingCodeWithHash(activeBooking._id)}) chưa hoàn thành. Vui lòng xử lý đơn đó trước.`,
+        message: `Khách hàng đang có đơn hàng (mã: ${formatBookingCodeWithHash(activeBooking)}) chưa hoàn thành. Vui lòng xử lý đơn đó trước.`,
         code: "HAS_PENDING_BOOKING",
         booking_id: activeBooking._id,
-        booking_code: formatBookingCode(activeBooking._id),
+        booking_code: formatBookingCode(activeBooking),
       });
     }
 
@@ -1603,9 +1628,11 @@ exports.createBookingForAdmin = async (req, res) => {
 
     const contractToken = crypto.randomBytes(24).toString("hex");
     const contractTemplateSelection = await resolveContractTemplateSelection(contract_type);
+    const generatedBookingCode = await generateNextBookingCode();
     const now = new Date();
 
     const bookingPayload = {
+      booking_code: generatedBookingCode,
       customer_id: customer._id,
       customer_full_name: normalizedInputName || customer.full_name || "",
       customer_email: effectiveCustomerEmail,
@@ -1667,13 +1694,13 @@ exports.createBookingForAdmin = async (req, res) => {
         .populate("service_id", "name base_price")
         .populate("extra_service_ids", "name base_price");
       const generated = await generateBookingContractPdf(contractBooking);
-      const bookingCode = String(booking._id).slice(-8).toUpperCase();
+      const bookingCode = formatBookingCode(booking);
       const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
       booking.contract_file_url = uploaded.secure_url;
       booking.contract_original_name = `Hop-dong-${bookingCode}.pdf`;
       await booking.save();
 
-      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+      const frontendUrl = resolveFrontendUrl();
       contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
       qrCodeDataUrl = await generateQrDataUrl(contractLink);
       pdfUrl = buildContractPdfApiUrl(req, booking);
@@ -1720,6 +1747,7 @@ exports.createBookingForAdmin = async (req, res) => {
         ? "Tạo đơn & chốt lịch thành công!"
         : "Tạo đơn & gửi hợp đồng thành công!",
       booking: populatedBooking,
+      booking_code: formatBookingCode(populatedBooking || booking),
       payment,
       customer,
       contract_link: contractLink,
@@ -2307,7 +2335,7 @@ exports.updateBookingInfo = async (req, res) => {
       try {
         const contractDoc = await attachActualPaidForContract(populatedBooking);
         const generated = await generateBookingContractPdf(contractDoc);
-        const bookingCode = String(booking._id).slice(-8).toUpperCase();
+        const bookingCode = formatBookingCode(booking);
         const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
         const fileName = `Hop-dong-${bookingCode}.pdf`;
         booking.contract_file_url = uploaded.secure_url;
@@ -2425,7 +2453,11 @@ exports.updateBookingStatus = async (req, res) => {
 
     booking.status = status;
 
+    const adminCancelReason = String(req.body?.cancel_reason || req.body?.reason || "").trim();
     if (status === "CANCELED") {
+      if (adminCancelReason) {
+        booking.cancel_reason = adminCancelReason;
+      }
       await Payment.updateMany(
         {
           reference_id: booking._id,
@@ -2455,7 +2487,7 @@ exports.updateBookingStatus = async (req, res) => {
     // Gửi email thông báo theo trạng thái mới
     if (["CONFIRMED", "COMPLETED", "CANCELED"].includes(status)) {
       if (status === "CONFIRMED") {
-        const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+        const frontendUrl = resolveFrontendUrl();
         const contractLink = booking.contract_token
           ? `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`
           : null;
@@ -2471,7 +2503,7 @@ exports.updateBookingStatus = async (req, res) => {
         await mailService.sendBookingCanceledEmails(booking, getBookingCustomer(booking), {
           canceledBy: "ADMIN",
           previousStatus,
-          reason: String(req.body?.cancel_reason || "").trim(),
+          reason: adminCancelReason,
         });
       } else {
         await mailService.sendStatusChangeEmail(booking, getBookingCustomer(booking));
@@ -2681,7 +2713,7 @@ exports.adminConfirmDeposit = async (req, res) => {
     await booking.save();
 
     // Gửi email xác nhận đặt lịch chính thức cho khách
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = resolveFrontendUrl();
     const contractLink = booking.contract_token
       ? `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`
       : null;
@@ -2939,7 +2971,7 @@ exports.rescheduleBooking = async (req, res) => {
     // Trạng thái VẪN GIỮ CONFIRMED — không đổi
     await booking.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = resolveFrontendUrl();
     const contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
 
     // Sinh lại QR code
@@ -2954,9 +2986,10 @@ exports.rescheduleBooking = async (req, res) => {
         .populate("extra_service_ids", "name base_price");
       const contractDoc = await attachActualPaidForContract(contractBooking);
       const generated = await generateBookingContractPdf(contractDoc);
-      const uploaded = await uploadBookingContractPdf(generated.buffer, String(booking._id).slice(-8).toUpperCase());
+      const bookingCode = formatBookingCode(booking);
+      const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
       booking.contract_file_url = uploaded.secure_url;
-      booking.contract_original_name = `Hop-dong-${String(booking._id).slice(-8).toUpperCase()}.pdf`;
+      booking.contract_original_name = `Hop-dong-${bookingCode}.pdf`;
       await booking.save();
     } catch (pdfErr) {
       console.error("[rescheduleBooking] Lỗi sinh PDF:", pdfErr.message);
@@ -3000,7 +3033,7 @@ exports.rescheduleBooking = async (req, res) => {
       email_notification: emailNotification,
       overlaps: overlaps.map((item) => ({
         _id: item._id,
-        booking_code: formatBookingCode(item._id),
+        booking_code: formatBookingCode(item),
         customer_name: item.customer_full_name || item.customer_id?.full_name || "Khách hàng",
         shooting_type: item.shooting_type,
         start_time_str: moment(item.start_time).utcOffset(7).format("HH:mm"),
@@ -3044,7 +3077,7 @@ exports.generateContractPdfFromTemplate = async (req, res) => {
 
     const contractDoc = await attachActualPaidForContract(booking);
     const generated = await generateBookingContractPdf(contractDoc, req.body || {});
-    const bookingCode = String(booking._id).slice(-8).toUpperCase();
+    const bookingCode = formatBookingCode(booking);
     const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
     const fileName = `Hop-dong-${bookingCode}.pdf`;
     booking.contract_file_url = uploaded.secure_url;
@@ -3299,7 +3332,7 @@ exports.sendContract = async (req, res) => {
     booking.contract_sent_at = booking.contract_sent_at || new Date();
     await booking.save();
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = resolveFrontendUrl();
     const contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
     const qrCodeDataUrl = await generateQrDataUrl(contractLink);
     const pdfUrl = buildContractPdfApiUrl(req, booking);
@@ -3390,7 +3423,7 @@ exports.getContractInfo = async (req, res) => {
       });
     }
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = resolveFrontendUrl();
     const contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
     const pdfUrl = buildContractPdfApiUrl(req, booking);
 
@@ -3500,7 +3533,7 @@ exports.getAdminTimetable = async (req, res) => {
 
       return {
         ...obj,
-        booking_code: formatBookingCode(obj._id),
+        booking_code: formatBookingCode(obj),
         shoot_date_str: dateStr,
         start_time_str: startTimeStr,
         end_time_str: endTimeStr,
@@ -3526,7 +3559,7 @@ exports.getAdminTimetable = async (req, res) => {
         if (a._start_ms < b._end_ms && a._end_ms > b._start_ms) {
           a.overlapping_bookings.push({
             _id: b._id,
-            booking_code: formatBookingCode(b._id),
+            booking_code: formatBookingCode(b),
             customer_name: b.customer_full_name || b.customer_id?.full_name || "Khách hàng",
             shooting_type: b.shooting_type,
             start_time_str: b.start_time_str,
@@ -3690,7 +3723,7 @@ exports.updateBookingSchedule = async (req, res) => {
       try {
         const contractDoc = await attachActualPaidForContract(booking);
         const generated = await generateBookingContractPdf(contractDoc);
-        const bookingCode = String(booking._id).slice(-8).toUpperCase();
+        const bookingCode = formatBookingCode(booking);
         const uploaded = await uploadBookingContractPdf(generated.buffer, bookingCode);
         booking.contract_file_url = uploaded.secure_url;
         booking.contract_original_name = `Hop-dong-${bookingCode}.pdf`;
@@ -3713,7 +3746,7 @@ exports.updateBookingSchedule = async (req, res) => {
         scheduleChanges.push({ label: "Địa điểm", before: oldLocationDisplay, after: newLocationDisplay });
       }
 
-      const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+      const frontendUrl = resolveFrontendUrl();
       const contractLink = `${frontendUrl}/contract-review/${booking._id}?token=${booking.contract_token}`;
       const qrCodeDataUrl = await generateQrDataUrl(contractLink);
       const pdfDownloadUrl = buildContractPdfApiUrl(req, booking, { download: true });
@@ -3746,7 +3779,7 @@ exports.updateBookingSchedule = async (req, res) => {
       ...(emailNotification ? { email_notification: emailNotification } : {}),
       overlaps: overlaps.map((item) => ({
         _id: item._id,
-        booking_code: formatBookingCode(item._id),
+        booking_code: formatBookingCode(item),
         customer_name: item.customer_full_name || item.customer_id?.full_name || "Khách hàng",
         shooting_type: item.shooting_type,
         start_time_str: moment(item.start_time).utcOffset(7).format("HH:mm"),
@@ -3847,14 +3880,6 @@ exports.getPublicSchedule = async (req, res) => {
 const GUEST_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GUEST_CANCELABLE_STATUSES = ["REQUESTED", "WAITING_PAYMENT", "CONTRACT_SENT", "PENDING"];
 
-const normalizePhoneDigits = (value = "") => {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (digits.startsWith("84") && digits.length >= 10) {
-    return `0${digits.slice(2)}`;
-  }
-  return digits;
-};
-
 const isDeliverableGuestEmail = (email) => {
   const normalized = String(email || "").trim().toLowerCase();
   return Boolean(
@@ -3945,70 +3970,76 @@ const findBookingsByEmail = async (normalizedEmail) => {
     .sort({ createdAt: -1 });
 };
 
+const findBookingByCode = async (normalizedCode) => {
+  const populateBookingQuery = (q) =>
+    q
+      .populate("customer_id", "full_name email phone")
+      .populate("original_service_ids", "name base_price")
+      .populate("service_id", "name thumbnail base_price")
+      .populate("extra_service_ids", "name base_price");
+
+  // 1. Tra cứu trực tiếp theo mã đơn có logic đã lưu trong DB (indexed)
+  const exactMatches = await populateBookingQuery(
+    Booking.find({ booking_code: normalizedCode }),
+  ).sort({ createdAt: -1 });
+  const exactMatched = (Array.isArray(exactMatches) ? exactMatches : []).find(
+    (b) =>
+      formatBookingCode(b) === normalizedCode ||
+      String(b._id || "").toUpperCase() === normalizedCode,
+  );
+  if (exactMatched) return exactMatched;
+
+  // 2. Fallback nếu khách nhập đầy đủ 24 ký tự ObjectId
+  if (OBJECT_ID_REGEX.test(normalizedCode)) {
+    const byId = await populateBookingQuery(Booking.findById(normalizedCode));
+    if (byId) return byId;
+  }
+
+  // 3. Fallback tương thích ngược cho các đơn cũ chưa có trường booking_code (8 ký tự cuối _id)
+  if (LEGACY_SHORT_CODE_REGEX.test(normalizedCode)) {
+    const legacyCandidates = await populateBookingQuery(
+      Booking.find({
+        $or: [
+          { booking_code: { $exists: false } },
+          { booking_code: "" },
+          { booking_code: null },
+        ],
+      }),
+    ).sort({ createdAt: -1 });
+    return (
+      (Array.isArray(legacyCandidates) ? legacyCandidates : []).find(
+        (b) =>
+          formatBookingCode(b) === normalizedCode ||
+          String(b._id || "").toUpperCase() === normalizedCode,
+      ) || null
+    );
+  }
+
+  return null;
+};
+
 /**
  * [POST] /api/bookings/guest/lookup
- * Tra cứu nhanh đơn đặt lịch của khách không cần đăng nhập bằng Mã đơn (#XXXXXXXX) + Email hoặc SĐT.
+ * Tra cứu nhanh đơn đặt lịch bằng Mã đơn (không yêu cầu email/SĐT).
+ * Hỗ trợ cả mã đơn mới có logic (#CHS261227001) và mã cũ 8 ký tự cuối _id.
  */
 exports.guestLookupBooking = async (req, res) => {
   try {
-    const rawCode = String(req.body?.booking_code || "").replace(/^#/, "").trim().toUpperCase();
-    const rawContact = String(req.body?.contact || "").trim();
+    const rawCode = normalizeBookingCodeInput(req.body?.booking_code);
 
-    if (!rawCode || !/^[0-9A-F]{8}$|^[0-9A-F]{24}$/.test(rawCode)) {
+    if (!isValidBookingCodeInput(rawCode)) {
       return res.status(400).json({
-        message: "Mã đơn không hợp lệ. Vui lòng nhập đúng 8 ký tự mã đơn (VD: 90ABCDEF).",
-      });
-    }
-    if (!rawContact) {
-      return res.status(400).json({
-        message: "Vui lòng nhập email hoặc số điện thoại đã dùng khi đặt lịch.",
+        message: "Mã đơn không hợp lệ. Vui lòng nhập đúng mã đơn đặt lịch (VD: CHS261227001).",
       });
     }
 
     await markExpiredPendingBookings();
 
-    let candidates = [];
-    if (GUEST_EMAIL_REGEX.test(rawContact.toLowerCase())) {
-      candidates = await findBookingsByEmail(rawContact.toLowerCase());
-    } else {
-      const targetPhone = normalizePhoneDigits(rawContact);
-      if (targetPhone.length < 9) {
-        return res.status(400).json({
-          message: "Vui lòng nhập đúng định dạng email hoặc số điện thoại (10–11 chữ số).",
-        });
-      }
-      const matchedUsers = await User.find({ phone: { $exists: true, $ne: "" } }).select("_id phone").lean();
-      const userIds = matchedUsers
-        .filter((u) => normalizePhoneDigits(u.phone) === targetPhone)
-        .map((u) => u._id);
-
-      const recentByContact = await Booking.find({
-        $or: [
-          { customer_phone: { $regex: targetPhone.slice(-8) } },
-          ...(userIds.length > 0 ? [{ customer_id: { $in: userIds } }] : []),
-        ],
-      })
-        .populate("customer_id", "full_name email phone")
-        .populate("original_service_ids", "name base_price")
-        .populate("service_id", "name thumbnail base_price")
-        .populate("extra_service_ids", "name base_price")
-        .sort({ createdAt: -1 });
-
-      candidates = recentByContact.filter((b) => {
-        const customer = getBookingCustomer(b);
-        return normalizePhoneDigits(customer.phone) === targetPhone;
-      });
-    }
-
-    const matched = candidates.find(
-      (b) =>
-        formatBookingCode(b._id) === rawCode ||
-        String(b._id).toUpperCase() === rawCode,
-    );
+    const matched = await findBookingByCode(rawCode);
 
     if (!matched) {
       return res.status(404).json({
-        message: "Không tìm thấy đơn đặt lịch khớp với mã đơn và email/số điện thoại đã nhập.",
+        message: "Không tìm thấy đơn đặt lịch khớp với mã đơn đã nhập.",
       });
     }
 
@@ -4232,7 +4263,9 @@ exports.guestCancelBooking = async (req, res) => {
     }
 
     const previousStatus = booking.status;
+    const cancelReason = String(reason || "").trim();
     booking.status = "CANCELED";
+    booking.cancel_reason = cancelReason;
     await booking.save();
 
     await Payment.updateMany(
@@ -4248,7 +4281,7 @@ exports.guestCancelBooking = async (req, res) => {
     await mailService.sendBookingCanceledEmails(booking, customer, {
       canceledBy: "CUSTOMER",
       previousStatus,
-      reason: String(reason || "").trim(),
+      reason: cancelReason,
     });
 
     const payload = await buildGuestBookingPayload(booking);

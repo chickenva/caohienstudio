@@ -7,6 +7,7 @@ import { BrowserRouter, Routes, Route, Navigate, useParams } from "react-router-
 
 import CustomerLayout from "./components/layout/CustomerLayout";
 import AdminLayout from "./components/layout/AdminLayout";
+import AuthSessionWatcher from "./components/AuthSessionWatcher";
 
 // Auth Pages
 import Login from "./pages/auth/Login";
@@ -69,6 +70,7 @@ function AlbumShareRedirect() {
 function App() {
   return (
     <BrowserRouter>
+      <AuthSessionWatcher />
       <Routes>
         {/* LUỒNG KHÁCH HÀNG */}
         <Route element={<CustomerLayout />}>

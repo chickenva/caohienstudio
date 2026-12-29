@@ -2,8 +2,8 @@
  * GuestOrderLookup.jsx
  * Trang tra cứu, theo dõi tiến độ và hủy yêu cầu đặt lịch dành cho khách không cần đăng nhập (Guest).
  * Hỗ trợ 2 chế độ:
- *  1. Tra cứu nhanh bằng Mã đơn (#XXXXXXXX) + Email hoặc Số điện thoại.
- *  2. Tra cứu toàn bộ danh sách đơn gắn với Email sau khi xác thực mã OTP 4 chữ số.
+ *  1. Tra cứu đơn bằng Mã đơn (#CHS261227001 hoặc mã đơn cũ 8 ký tự), không yêu cầu email.
+ *  2. Tra cứu đơn bằng Email (xác thực OTP 4 chữ số để xem toàn bộ danh sách đơn gắn với email).
  * Hủy đơn yêu cầu xác thực OTP (hoặc phiên OTP đã xác thực) để bảo vệ quyền riêng tư.
  */
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -47,12 +47,14 @@ import {
   normalizeBookingStatus,
   getBookingSchedulePhase,
   formatBookingCodeWithHash,
+  normalizeBookingCodeInput,
+  isValidBookingCodeInput,
   formatCustomerSessionLabel,
   ADJUSTMENT_TYPE_META,
   formatSignedCurrencyDelta,
 } from "../../utils/bookingStatus";
 
-const { Text, Paragraph } = Typography;
+const { Text } = Typography;
 
 const API_URL =
   import.meta.env.VITE_API_URL ||
@@ -120,8 +122,7 @@ const GuestOrderLookup = () => {
   const [emailLookupForm] = Form.useForm();
   const [cancelOtpForm] = Form.useForm();
 
-  const initialCode = (searchParams.get("code") || "").replace(/^#/, "").trim().toUpperCase();
-  const initialContact = (searchParams.get("email") || searchParams.get("phone") || "").trim();
+  const initialCode = normalizeBookingCodeInput(searchParams.get("code") || "");
 
   const [activeTab, setActiveTab] = useState("quick");
   const [searching, setSearching] = useState(false);
@@ -155,20 +156,18 @@ const GuestOrderLookup = () => {
   }, []);
   const isLoggedInCustomer = Boolean(localStorage.getItem("token")) && storedUser?.role === "CUSTOMER";
 
-  // Tra cứu nhanh theo Mã đơn + Email/SĐT
-  const runQuickLookup = useCallback(async ({ booking_code, contact }, { silent = false } = {}) => {
-    const cleanCode = String(booking_code || "").replace(/^#/, "").trim().toUpperCase();
-    const cleanContact = String(contact || "").trim();
-    if (!cleanCode || !cleanContact) return;
+  // Tra cứu nhanh chỉ bằng Mã đơn (không yêu cầu email/SĐT)
+  const runQuickLookup = useCallback(async ({ booking_code }, { silent = false } = {}) => {
+    const cleanCode = normalizeBookingCodeInput(booking_code);
+    if (!cleanCode) return;
 
     setSearching(true);
     try {
       const res = await axios.post(`${API_URL}/bookings/guest/lookup`, {
         booking_code: cleanCode,
-        contact: cleanContact,
       });
       setSelectedBooking(res.data.booking);
-      setLastQuickQuery({ booking_code: cleanCode, contact: cleanContact });
+      setLastQuickQuery({ booking_code: cleanCode });
       if (!silent) {
         message.success(`Đã tìm thấy đơn đặt lịch #${res.data.booking.booking_code}`);
       }
@@ -176,7 +175,7 @@ const GuestOrderLookup = () => {
       if (!silent) {
         message.error(
           err.response?.data?.message ||
-            "Không tìm thấy đơn đặt lịch khớp với thông tin đã nhập.",
+            "Không tìm thấy đơn đặt lịch khớp với mã đơn đã nhập.",
         );
       }
       setSelectedBooking(null);
@@ -185,19 +184,18 @@ const GuestOrderLookup = () => {
     }
   }, []);
 
-  // Tự điền và tra cứu khi khách mở link từ email (/track-booking?code=...&email=...)
+  // Tự điền và tra cứu khi khách mở link từ email (/track-booking?code=...)
   useEffect(() => {
-    if (initialCode || initialContact) {
+    if (initialCode) {
       quickForm.setFieldsValue({
         booking_code: initialCode,
-        contact: initialContact,
       });
     }
-    if (initialCode && initialContact && !autoSearchedRef.current) {
+    if (initialCode && !autoSearchedRef.current) {
       autoSearchedRef.current = true;
-      runQuickLookup({ booking_code: initialCode, contact: initialContact }, { silent: true });
+      runQuickLookup({ booking_code: initialCode }, { silent: true });
     }
-  }, [initialCode, initialContact, quickForm, runQuickLookup]);
+  }, [initialCode, quickForm, runQuickLookup]);
 
   // Gửi OTP cho Tab 2 (tra cứu theo email)
   const handleSendEmailLookupOtp = async () => {
@@ -412,7 +410,7 @@ const GuestOrderLookup = () => {
                 label: (
                   <span>
                     <SearchOutlined style={{ marginRight: 6 }} />
-                    Tra cứu nhanh bằng Mã đơn
+                    Tra cứu đơn bằng Mã đơn
                   </span>
                 ),
                 children: (
@@ -423,40 +421,33 @@ const GuestOrderLookup = () => {
                     requiredMark={false}
                   >
                     <Row gutter={16} align="bottom">
-                      <Col xs={24} md={9}>
+                      <Col xs={24} md={18}>
                         <Form.Item
-                          label="Mã đơn đặt lịch (8 ký tự)"
+                          label="Mã đơn đặt lịch"
                           name="booking_code"
                           rules={[
                             { required: true, message: "Vui lòng nhập mã đơn đặt lịch." },
                             {
-                              pattern: /^#?[0-9a-fA-F]{8}$|^#?[0-9a-fA-F]{24}$/,
-                              message: "Mã đơn gồm 8 ký tự (VD: 90ABCDEF).",
+                              validator: (_, value) => {
+                                if (!value || isValidBookingCodeInput(value)) {
+                                  return Promise.resolve();
+                                }
+                                return Promise.reject(
+                                  new Error("Mã đơn không hợp lệ (VD: #CHS261227001)."),
+                                );
+                              },
                             },
                           ]}
                         >
                           <Input
                             size="large"
-                            placeholder="VD: #90ABCDEF"
+                            placeholder="Nhập mã đơn đặt lịch (VD: #CHS261227001)"
                             prefix={<SafetyCertificateOutlined style={{ color: PRIMARY_COLOR }} />}
                             style={{ textTransform: "uppercase" }}
                           />
                         </Form.Item>
                       </Col>
-                      <Col xs={24} md={10}>
-                        <Form.Item
-                          label="Email hoặc Số điện thoại đã đặt"
-                          name="contact"
-                          rules={[{ required: true, message: "Vui lòng nhập email hoặc số điện thoại." }]}
-                        >
-                          <Input
-                            size="large"
-                            placeholder="khachhang@gmail.com hoặc 0912345678"
-                            prefix={<MailOutlined style={{ color: PRIMARY_COLOR }} />}
-                          />
-                        </Form.Item>
-                      </Col>
-                      <Col xs={24} md={5}>
+                      <Col xs={24} md={6}>
                         <Form.Item>
                           <Button
                             type="primary"
@@ -485,7 +476,7 @@ const GuestOrderLookup = () => {
                 label: (
                   <span>
                     <MailOutlined style={{ marginRight: 6 }} />
-                    Quên mã đơn? Tra cứu bằng Email (OTP)
+                    Tra cứu đơn bằng Email
                   </span>
                 ),
                 children: (
@@ -990,7 +981,7 @@ const GuestOrderLookup = () => {
                         onClick={openCancelModal}
                         style={{ height: 44 }}
                       >
-                        HỦY ĐƠN
+                        HỦY YÊU CẦU ĐẶT LỊCH
                       </Button>
                     )}
                   </Space>
@@ -1102,12 +1093,45 @@ const GuestOrderLookup = () => {
       >
         <div style={{ textAlign: "center", padding: "8px 0 4px" }}>
           <ExclamationCircleFilled style={{ fontSize: 48, color: "#ff4d4f", marginBottom: 12 }} />
-          <div style={{ fontSize: 18, fontWeight: 700, color: "#1a1a1a", marginBottom: 8 }}>
+          <div style={{ fontSize: 18, fontWeight: 700, color: "#1a1a1a", marginBottom: 12 }}>
             Xác nhận hủy yêu cầu đặt lịch?
           </div>
-          <Paragraph style={{ color: "#595959", fontSize: 14, marginBottom: 14 }}>
-            Mã đơn: <Text code style={{ fontWeight: 700 }}>{formatBookingCodeWithHash(selectedBooking)}</Text>
-          </Paragraph>
+          <div
+            style={{
+              background: "#fafafa",
+              border: "1px solid #f0f0f0",
+              borderRadius: 8,
+              padding: "12px 16px",
+              marginBottom: 16,
+              textAlign: "left",
+              display: "flex",
+              flexDirection: "column",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <Text type="secondary">Mã đơn:</Text>
+              <Text code style={{ fontWeight: 700 }}>{formatBookingCodeWithHash(selectedBooking)}</Text>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <Text type="secondary">Số tiền:</Text>
+              <Text strong style={{ color: PRIMARY_COLOR }}>{formatCurrency(selectedBooking?.total_amount)}</Text>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <Text type="secondary">Trạng thái đơn:</Text>
+              <span>
+                {statusConfig && (
+                  <Tag color={statusConfig.color} style={{ margin: 0 }}>
+                    {statusConfig.customerText || statusConfig.text}
+                  </Tag>
+                )}
+              </span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+              <Text type="secondary">Trạng thái thanh toán:</Text>
+              <span>{renderPaymentStatus(selectedBooking?.payment_status_text)}</span>
+            </div>
+          </div>
 
           {!selectedBooking?.has_deliverable_email ? (
             <>

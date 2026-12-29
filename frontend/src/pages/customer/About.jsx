@@ -102,7 +102,7 @@ const About = () => {
           }}
         >
           <span style={{ color: "#BFA16A", letterSpacing: "3px", fontSize: "11px", fontWeight: "600", textTransform: "uppercase", display: "block", marginBottom: "15px" }}>
-            Nghệ Sĩ Nhiếp Ảnh
+            Photography Artist
           </span>
           <h1
             className="font-serif-luxury"

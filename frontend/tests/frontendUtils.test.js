@@ -7,6 +7,8 @@ import {
   getBookingSchedulePhase,
   formatBookingCode,
   formatBookingCodeWithHash,
+  normalizeBookingCodeInput,
+  isValidBookingCodeInput,
   formatCustomerSessionLabel,
   RESCHEDULE_REASON_OPTIONS,
   getRescheduleReasonLabel,
@@ -24,6 +26,12 @@ import {
   getReferenceTravelEstimate,
 } from "../src/utils/shootingLocations.js";
 import { convertSolar2Lunar, getLunarInfo } from "../src/utils/lunarSolar.js";
+import {
+  escapeHtml,
+  isAllowedInternalPath,
+  isAllowedExternalUrl,
+  renderChatMarkdown,
+} from "../src/utils/chatMarkdown.js";
 
 test("bookingStatus: chuẩn hóa trạng thái 4+1 và tương thích ngược toàn bộ trạng thái legacy", () => {
   assert.equal(normalizeBookingStatus("REQUESTED"), "REQUESTED");
@@ -124,12 +132,18 @@ test("lunarSolar: quy đổi Dương lịch -> Âm lịch Việt Nam và nhận 
   assert.equal(getLunarInfo(dayjs("invalid-date")), null);
 });
 
-test("bookingStatus: chuẩn hóa mã đơn 8 ký tự cuối thống nhất giữa User và Admin", () => {
+test("bookingStatus: chuẩn hóa mã đơn có logic (CHSYYMMDDSTT) và tương thích ngược đơn cũ 8 ký tự", () => {
   const sampleId = "679a8f12c34b567890abcdef";
   assert.equal(formatBookingCode(sampleId), "90ABCDEF");
   assert.equal(formatBookingCodeWithHash(sampleId), "#90ABCDEF");
   assert.equal(formatBookingCode({ _id: sampleId }), "90ABCDEF");
-  assert.equal(formatBookingCodeWithHash({ _id: sampleId, booking_code: "90abcdef" }), "#90ABCDEF");
+  assert.equal(formatBookingCodeWithHash({ _id: sampleId, booking_code: "chs261227001" }), "#CHS261227001");
+  assert.equal(formatBookingCode("CHS261227001"), "CHS261227001");
+  assert.equal(formatBookingCodeWithHash("#CHS261227001"), "#CHS261227001");
+  assert.equal(normalizeBookingCodeInput(" #chs-261227-001 "), "CHS261227001");
+  assert.equal(isValidBookingCodeInput("#CHS261227001"), true);
+  assert.equal(isValidBookingCodeInput("90ABCDEF"), true);
+  assert.equal(isValidBookingCodeInput("XYZ"), false);
   assert.equal(formatBookingCode(""), "");
   assert.equal(formatBookingCodeWithHash(undefined), "");
 });
@@ -184,4 +198,36 @@ test("bookingStatus: helper phụ thu dời lịch & định dạng chênh lệc
   assert.equal(ADJUSTMENT_TYPE_META.SERVICE_ADDED.tag, "Thêm gói");
   assert.equal(ADJUSTMENT_TYPE_META.SERVICE_REMOVED.tag, "Bớt gói");
   assert.equal(ADJUSTMENT_TYPE_META.RESCHEDULE_SURCHARGE.tag, "Phụ thu dời lịch");
+});
+
+test("chatMarkdown: chống XSS, chỉ cho phép route website hợp lệ và định dạng Markdown an toàn", () => {
+  assert.equal(escapeHtml('<img src=x onerror="alert(1)">'), "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+
+  // Allowlist route nội bộ & kênh chính thức
+  assert.equal(isAllowedInternalPath("/booking"), true);
+  assert.equal(isAllowedInternalPath("/track-booking?code=CHS261227001"), true);
+  assert.equal(isAllowedInternalPath("/faq#delivery-time"), true);
+  assert.equal(isAllowedInternalPath("/camera-rental"), false);
+  assert.equal(isAllowedInternalPath("/contract"), false);
+  assert.equal(isAllowedInternalPath("//evil.com/phish"), false);
+  assert.equal(isAllowedInternalPath("javascript:alert(1)"), false);
+
+  assert.equal(isAllowedExternalUrl("https://zalo.me/0979767602"), true);
+  assert.equal(isAllowedExternalUrl("https://www.facebook.com/caohienstudio"), true);
+  assert.equal(isAllowedExternalUrl("https://evil.example.com"), false);
+  assert.equal(isAllowedExternalUrl("http://zalo.me/0979767602"), false);
+
+  const rendered = renderChatMarkdown(
+    '### Hướng dẫn\nXem [Tra cứu đơn](/track-booking) hoặc [Nhắn Zalo](https://zalo.me/0979767602).\nMã đơn `#CHS261227001` — **quan trọng**.\n- [Link độc](javascript:alert(1))\n- [Trang đã xóa](/camera-rental)\n<script>alert("xss")</script>',
+  );
+
+  assert.match(rendered, /<strong>Hướng dẫn<\/strong>/);
+  assert.match(rendered, /<a href="\/track-booking" data-internal-link="\/track-booking" class="ai-chat-link">Tra cứu đơn<\/a>/);
+  assert.match(rendered, /<a href="https:\/\/zalo\.me\/0979767602" target="_blank" rel="noopener noreferrer" class="ai-chat-link">Nhắn Zalo<\/a>/);
+  assert.match(rendered, /<code class="ai-chat-code">#CHS261227001<\/code>/);
+  assert.match(rendered, /<strong>quan trọng<\/strong>/);
+  assert.doesNotMatch(rendered, /javascript:/i);
+  assert.doesNotMatch(rendered, /\/camera-rental/);
+  assert.doesNotMatch(rendered, /<script>/i);
+  assert.match(rendered, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
 });

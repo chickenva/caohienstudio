@@ -11,13 +11,17 @@
 const moment = require("moment");
 
 const { sendMail } = require("./emailSender");
-const { formatBookingCode, formatBookingCodeWithHash } = require("../utils/bookingCode");
+const {
+  formatBookingCode,
+  formatBookingCodeWithHash,
+  formatTransferContent,
+} = require("../utils/bookingCode");
+const { resolveFrontendUrl } = require("../utils/frontendUrl");
 const { formatShootingSessionForContract } = require("./contractTemplateService");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const getFrontendUrl = () =>
-  String(process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, "");
+const getFrontendUrl = () => resolveFrontendUrl();
 
 // Kiểm tra địa chỉ email có thể gửi ra ngoài (bỏ qua email rỗng hoặc email tạm nội bộ @caohienstudio.local)
 const isDeliverableEmail = (email) => {
@@ -25,6 +29,15 @@ const isDeliverableEmail = (email) => {
   if (!normalized || !EMAIL_REGEX.test(normalized)) return false;
   if (normalized.endsWith("@caohienstudio.local")) return false;
   return true;
+};
+
+// Ưu tiên CONTACT_RECEIVER_EMAIL (hộp thư nhận thông báo thực tế của studio), fallback về ADMIN_EMAIL
+const getAdminNotificationEmail = () => {
+  const contactEmail = String(process.env.CONTACT_RECEIVER_EMAIL || "").trim();
+  if (isDeliverableEmail(contactEmail)) return contactEmail;
+  const adminEmail = String(process.env.ADMIN_EMAIL || "").trim();
+  if (isDeliverableEmail(adminEmail)) return adminEmail;
+  return "";
 };
 
 // Escape HTML chống chèn mã độc từ tên khách, địa điểm, ghi chú
@@ -164,7 +177,7 @@ const buildBookingDetailRows = (booking, options = {}) => {
       : Math.round((totalAmount * depositPercent) / 100);
 
   const rows = [
-    { label: "Mã đơn", value: `<strong>${formatBookingCodeWithHash(booking._id)}</strong>` },
+    { label: "Mã đơn", value: `<strong>${formatBookingCodeWithHash(booking)}</strong>` },
   ];
 
   if (includeCustomer && customer) {
@@ -274,8 +287,8 @@ exports.sendBookingSuccessEmail = async (booking, customer) => {
       return { sent: false, skipped_reason: "NO_VALID_EMAIL" };
     }
 
-    const bookingCode = formatBookingCode(booking._id);
-    const trackingUrl = `${getFrontendUrl()}/track-booking?code=${encodeURIComponent(bookingCode)}&email=${encodeURIComponent(customer.email.trim().toLowerCase())}`;
+    const bookingCode = formatBookingCode(booking);
+    const trackingUrl = `${getFrontendUrl()}/track-booking?code=${encodeURIComponent(bookingCode)}`;
 
     const content = `
       <p style="font-size: 16px; margin-bottom: 16px; color: #333;">Xin chào <strong>${escapeHtml(customer.full_name || "Quý khách")}</strong>,</p>
@@ -321,7 +334,7 @@ exports.sendBookingSuccessEmail = async (booking, customer) => {
  */
 exports.sendBookingSuccessToAdminEmail = async (booking, customer) => {
   try {
-    const adminEmail = process.env.ADMIN_EMAIL;
+    const adminEmail = getAdminNotificationEmail();
     if (!isDeliverableEmail(adminEmail)) {
       return { sent: false, skipped_reason: "NO_ADMIN_EMAIL" };
     }
@@ -331,7 +344,7 @@ exports.sendBookingSuccessToAdminEmail = async (booking, customer) => {
       email: booking.customer_email || "",
       phone: booking.customer_phone || "",
     };
-    const bookingCode = formatBookingCode(booking._id);
+    const bookingCode = formatBookingCode(booking);
     const adminDetailUrl = `${getFrontendUrl()}/admin/orders/${booking._id}`;
 
     const content = `
@@ -383,9 +396,9 @@ exports.sendContractEmail = async (booking, customer, data = {}) => {
     }
 
     const { contractLink, pdfUrl, qrCodeDataUrl, isUpdateAfterConfirmed = false } = data;
-    const bookingCode = formatBookingCode(booking._id);
+    const bookingCode = formatBookingCode(booking);
     const customerPhone = customer.phone || booking.customer_phone || "";
-    const transferContent = `CHS ${bookingCode} ${customerPhone}`.trim();
+    const transferContent = formatTransferContent(booking, customerPhone);
     const totalAmount = Number(booking.total_amount || 0);
     const depositAmount =
       booking.deposit_amount !== undefined && booking.deposit_amount !== null
@@ -483,7 +496,7 @@ exports.sendDepositConfirmedEmail = async (booking, customer, data = {}) => {
     }
 
     const { contractLink, pdfUrl, payment_method, confirmedAmount } = data;
-    const bookingCode = formatBookingCode(booking._id);
+    const bookingCode = formatBookingCode(booking);
     const methodLabel =
       payment_method === "CASH"
         ? "Tiền mặt tại Studio"
@@ -571,7 +584,7 @@ exports.sendBookingUpdatedContractEmail = async (booking, customer, data = {}) =
     }
 
     const { contractLink, pdfUrl, qrCodeDataUrl, paidAmount = 0, changes = [], adjustments = [] } = data;
-    const bookingCode = formatBookingCode(booking._id);
+    const bookingCode = formatBookingCode(booking);
     const totalAmount = Number(booking.total_amount || 0);
     const paid = Number(paidAmount || 0);
     const remainingAmount = Math.max(0, totalAmount - paid);
@@ -731,7 +744,7 @@ exports.sendBookingUpdatedContractEmail = async (booking, customer, data = {}) =
  */
 exports.sendBookingCanceledEmails = async (booking, customer, options = {}) => {
   const { canceledBy = "ADMIN", previousStatus = "", reason = "" } = options;
-  const bookingCode = formatBookingCode(booking._id);
+  const bookingCode = formatBookingCode(booking);
   const isCustomerAction = canceledBy === "CUSTOMER";
   const customerInfo = customer || {
     full_name: booking.customer_full_name || "Khách hàng",
@@ -808,7 +821,7 @@ exports.sendBookingCanceledEmails = async (booking, customer, options = {}) => {
 
   const sendToAdmin = async () => {
     try {
-      const adminEmail = process.env.ADMIN_EMAIL;
+      const adminEmail = getAdminNotificationEmail();
       if (!isDeliverableEmail(adminEmail)) {
         return { sent: false, skipped_reason: "NO_ADMIN_EMAIL" };
       }
@@ -816,6 +829,8 @@ exports.sendBookingCanceledEmails = async (booking, customer, options = {}) => {
       const actorText = isCustomerAction
         ? "Khách hàng tự hủy trên website"
         : "Quản trị viên hủy đơn";
+      const trimmedReason = String(reason || "").trim();
+      const adminDetailUrl = `${getFrontendUrl()}/admin/orders/${booking._id}`;
 
       const content = `
         <p style="font-size: 15px; color: #555; margin-top: 0; margin-bottom: 20px;">
@@ -826,7 +841,12 @@ exports.sendBookingCanceledEmails = async (booking, customer, options = {}) => {
         ${renderTable([
           { label: "Người thực hiện", value: `<strong>${actorText}</strong>` },
           ...(prevStatusLabel ? [{ label: "Trạng thái trước khi hủy", value: escapeHtml(prevStatusLabel) }] : []),
-          ...(reason ? [{ label: "Lý do hủy", value: formatMultilineHtml(reason) }] : []),
+          {
+            label: "Lý do hủy",
+            value: trimmedReason
+              ? formatMultilineHtml(trimmedReason)
+              : '<span style="color: #888; font-style: italic;">Không nêu lý do</span>',
+          },
           { label: "Thời điểm hủy", value: moment().utcOffset(7).format("HH:mm DD/MM/YYYY") },
         ])}
 
@@ -837,6 +857,10 @@ exports.sendBookingCanceledEmails = async (booking, customer, options = {}) => {
             { includeCustomer: true, customer: customerInfo, statusColor: "#ff4d4f" },
           ),
         )}
+
+        <div style="margin-top: 24px; text-align: center;">
+          <a href="${adminDetailUrl}" style="display: inline-block; padding: 11px 24px; background-color: #2F2F2F; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px;">Xem Chi Tiết Đơn Trên Trang Quản Trị</a>
+        </div>
       `;
 
       const title = isCustomerAction
@@ -921,7 +945,7 @@ exports.sendStatusChangeEmail = async (booking, customer) => {
 
     await sendMail({
       to: customer.email.trim().toLowerCase(),
-      subject: `[Cao Hien Studio] Thông báo cập nhật trạng thái đơn hàng (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
+      subject: `[Cao Hien Studio] Thông báo cập nhật trạng thái đơn hàng (Mã đơn: ${formatBookingCodeWithHash(booking)})`,
       html: baseTemplate("Cập Nhật Trạng Thái", content),
     });
     return { sent: true, recipient: customer.email.trim().toLowerCase() };
@@ -951,7 +975,7 @@ exports.sendReminderToCustomerEmail = async (booking, customer) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
-        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking) },
         { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
         { label: "Thời gian", value: escapeHtml(formatShootingSessionForContract(booking, booking.shooting_session)) },
         { label: "Địa điểm", value: escapeHtml(booking.location || "Cao Hiển Studio") },
@@ -962,7 +986,7 @@ exports.sendReminderToCustomerEmail = async (booking, customer) => {
 
     await sendMail({
       to: customer.email.trim().toLowerCase(),
-      subject: `[Cao Hien Studio] Lịch chụp ảnh của bạn vào ngày mai (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
+      subject: `[Cao Hien Studio] Lịch chụp ảnh của bạn vào ngày mai (Mã đơn: ${formatBookingCodeWithHash(booking)})`,
       html: baseTemplate("Nhắc Nhở Lịch Chụp", content),
     });
     return { sent: true, recipient: customer.email.trim().toLowerCase() };
@@ -986,7 +1010,7 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
 
       <h3 style="font-size: 16px; color: #BFA16A; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 0; margin-bottom: 10px;">Chi Tiết Lịch Chụp</h3>
       ${renderTable([
-        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking) },
         { label: "Thời gian", value: `${formatVnDate(booking.start_time, "HH:mm")} – ${formatVnDate(booking.end_time, "HH:mm")} (${formatVnDate(booking.start_time, "DD/MM/YYYY")})` },
         { label: "Địa điểm", value: escapeHtml(booking.location || "Cao Hiển Studio") },
       ])}
@@ -999,7 +1023,7 @@ exports.sendReminderToAdminEmail = async (booking, adminEmail) => {
 
     await sendMail({
       to: adminEmail.trim(),
-      subject: `[Cao Hien Studio - Admin] Danh sách lịch chụp cần thực hiện hôm nay (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
+      subject: `[Cao Hien Studio - Admin] Danh sách lịch chụp cần thực hiện hôm nay (Mã đơn: ${formatBookingCodeWithHash(booking)})`,
       html: baseTemplate("Lịch Chụp Hôm Nay", content),
     });
     return { sent: true, recipient: adminEmail.trim() };
@@ -1036,7 +1060,7 @@ exports.sendRescheduleEmail = async (booking, customer, data = {}) => {
 
       <h3 style="font-size: 16px; color: #52c41a; border-bottom: 1px solid #eee; padding-bottom: 8px; margin-top: 25px; margin-bottom: 10px;">Lịch mới (đã xác nhận)</h3>
       ${renderTable([
-        { label: "Mã đơn", value: formatBookingCodeWithHash(booking._id) },
+        { label: "Mã đơn", value: formatBookingCodeWithHash(booking) },
         { label: "Ngày chụp", value: formatVnDate(booking.start_time, "DD/MM/YYYY") },
         { label: "Buổi / Giờ chụp", value: escapeHtml(formatShootingSessionForContract(booking, booking.shooting_session)) },
         { label: "Địa điểm", value: escapeHtml(booking.location || "Cao Hiển Studio") },
@@ -1059,7 +1083,7 @@ exports.sendRescheduleEmail = async (booking, customer, data = {}) => {
 
     await sendMail({
       to: customer.email.trim().toLowerCase(),
-      subject: `[Cao Hien Studio] Thông báo cập nhật lịch chụp (Mã đơn: ${formatBookingCodeWithHash(booking._id)})`,
+      subject: `[Cao Hien Studio] Thông báo cập nhật lịch chụp (Mã đơn: ${formatBookingCodeWithHash(booking)})`,
       html: baseTemplate("Thông Báo Dời Lịch Chụp", content),
     });
     return { sent: true, recipient: customer.email.trim().toLowerCase() };
@@ -1071,6 +1095,8 @@ exports.sendRescheduleEmail = async (booking, customer, data = {}) => {
 
 exports._helpers = {
   isDeliverableEmail,
+  getAdminNotificationEmail,
+  getFrontendUrl,
   escapeHtml,
   buildBookingDetailRows,
   buildInlineQrAttachment,

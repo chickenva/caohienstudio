@@ -384,7 +384,7 @@ export default function AdminOrders() {
       title: "MÃ ĐƠN",
       dataIndex: "_id",
       key: "_id",
-      width: 125,
+      width: 155,
       render: (id, record) => <Text code style={{ fontWeight: 700 }}>{formatBookingCodeWithHash(record || id)}</Text>,
     },
     {
@@ -528,7 +528,7 @@ export default function AdminOrders() {
   // Lọc danh sách đơn theo mã/tên/SĐT/email khách, ngày chụp và trạng thái trên giao diện.
   const filteredBookings = bookings.filter((b) => {
     const keyword = searchId.trim().toLowerCase();
-    const codeKeyword = keyword.replace(/^#/, "");
+    const codeKeyword = keyword.replace(/[#\s-]+/g, "");
     const customer = getBookingCustomerInfo(b);
     const matchId =
       !keyword ||
@@ -875,6 +875,11 @@ export default function AdminOrders() {
               </strong>
             </Descriptions.Item>
             <Descriptions.Item label="Trạng thái">{renderStatus(selectedBooking.status, selectedBooking)}</Descriptions.Item>
+            {selectedBooking.status === "CANCELED" && selectedBooking.cancel_reason && (
+              <Descriptions.Item label="Lý do hủy">
+                <span style={{ color: "#cf1322", whiteSpace: "pre-wrap" }}>{selectedBooking.cancel_reason}</span>
+              </Descriptions.Item>
+            )}
             {selectedBooking.contract_sent_at && (
               <Descriptions.Item label="Gửi HĐ lúc">
                 {dayjs(selectedBooking.contract_sent_at).format("HH:mm DD/MM/YYYY")}

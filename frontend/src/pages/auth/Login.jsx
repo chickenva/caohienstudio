@@ -130,7 +130,7 @@ const Login = () => {
             rules={[{ required: true, message: "Nhập Email!" }]}
           >
             <Input
-              placeholder="admin@gmail.com"
+              placeholder="username@gmail.com"
               style={{
                 borderRadius: "0",
                 padding: "12px 15px",

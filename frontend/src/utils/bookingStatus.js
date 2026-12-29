@@ -9,11 +9,32 @@
  *   - AWAITING_SETTLEMENT : Đã qua giờ chụp, chờ tất toán & bàn giao
  */
 
+export const BOOKING_CODE_PREFIX = "CHS";
 export const BOOKING_CODE_LENGTH = 8;
+export const LOGICAL_BOOKING_CODE_REGEX = /^CHS\d{6}\d{3,}$/;
+export const LEGACY_SHORT_CODE_REGEX = /^[0-9A-F]{8}$/;
+export const OBJECT_ID_REGEX = /^[0-9A-F]{24}$/i;
+
+export const normalizeBookingCodeInput = (value) =>
+  String(value || "")
+    .replace(/[#\s-]+/g, "")
+    .trim()
+    .toUpperCase();
+
+export const isValidBookingCodeInput = (value) => {
+  const normalized = normalizeBookingCodeInput(value);
+  if (!normalized) return false;
+  return (
+    LOGICAL_BOOKING_CODE_REGEX.test(normalized) ||
+    LEGACY_SHORT_CODE_REGEX.test(normalized) ||
+    OBJECT_ID_REGEX.test(normalized)
+  );
+};
 
 /**
  * Chuẩn hóa mã đơn đặt lịch thống nhất giữa Khách hàng, Quản trị, Email và Hợp đồng PDF:
- * luôn lấy 8 ký tự cuối viết hoa của Booking._id (hiển thị dạng #XXXXXXXX).
+ *  - Ưu tiên mã đơn có logic lưu trên booking (VD: CHS261227001 -> hiển thị #CHS261227001).
+ *  - Tương thích ngược với đơn cũ chưa có booking_code: lấy 8 ký tự cuối viết hoa của ObjectId.
  */
 export const formatBookingCode = (bookingOrId) => {
   if (!bookingOrId) return "";
@@ -22,10 +43,18 @@ export const formatBookingCode = (bookingOrId) => {
       return String(bookingOrId.booking_code).replace(/^#/, "").trim().toUpperCase();
     }
     if ("_id" in bookingOrId) {
-      return String(bookingOrId._id || "").trim().slice(-BOOKING_CODE_LENGTH).toUpperCase();
+      const rawId = String(bookingOrId._id || "").replace(/^#/, "").trim();
+      if (!rawId) return "";
+      return OBJECT_ID_REGEX.test(rawId)
+        ? rawId.slice(-BOOKING_CODE_LENGTH).toUpperCase()
+        : rawId.toUpperCase();
     }
   }
-  return String(bookingOrId).trim().slice(-BOOKING_CODE_LENGTH).toUpperCase();
+  const raw = String(bookingOrId).replace(/^#/, "").trim();
+  if (!raw) return "";
+  return OBJECT_ID_REGEX.test(raw)
+    ? raw.slice(-BOOKING_CODE_LENGTH).toUpperCase()
+    : raw.toUpperCase();
 };
 
 export const formatBookingCodeWithHash = (bookingOrId) => {

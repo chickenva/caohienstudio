@@ -124,7 +124,7 @@ const MyBookings = () => {
       title: "MÃ ĐƠN",
       dataIndex: "_id",
       key: "_id",
-      width: 130,
+      width: 155,
       render: (_, record) => (
         <Text code style={{ fontWeight: 700 }}>
           {formatBookingCodeWithHash(record)}
