@@ -3,7 +3,8 @@ const assert = require("node:assert/strict");
 const ExcelJS = require("exceljs");
 const PizZip = require("pizzip");
 const { generateQrDataUrl } = require("../utils/qrCode");
-const { validateTemplateBuffer } = require("../services/contractTemplateService");
+const { validateTemplateBuffer, getLibreOfficeExecutable } = require("../services/contractTemplateService");
+const { resolveGoogleCredentialsPath } = require("../services/googleDriveService");
 
 const createMinimalDocxBuffer = (bodyXml) => {
   const zip = new PizZip();
@@ -115,5 +116,69 @@ test("validateTemplateBuffer (ca lỗi): từ chối buffer hỏng không phải
   await assert.rejects(
     () => validateTemplateBuffer(Buffer.from("not-a-valid-zip-file"), "docx"),
     /Template không hợp lệ/,
+  );
+});
+
+test("getLibreOfficeExecutable: tự dò đường dẫn chuẩn Linux/Windows và bỏ qua đường dẫn Windows copy nhầm lên Linux", () => {
+  assert.equal(
+    getLibreOfficeExecutable({
+      envPath: "",
+      platform: "linux",
+      existsSync: (candidate) => candidate === "/usr/bin/soffice",
+    }),
+    "/usr/bin/soffice",
+  );
+
+  assert.equal(
+    getLibreOfficeExecutable({
+      envPath: "C:/Program Files/LibreOffice/program/soffice.exe",
+      platform: "linux",
+      existsSync: (candidate) => candidate === "/usr/bin/soffice",
+    }),
+    "/usr/bin/soffice",
+  );
+
+  assert.equal(
+    getLibreOfficeExecutable({
+      envPath: "\"/custom/bin/soffice\"",
+      platform: "linux",
+      existsSync: (candidate) => candidate === "/custom/bin/soffice",
+    }),
+    "/custom/bin/soffice",
+  );
+
+  assert.equal(
+    getLibreOfficeExecutable({
+      envPath: "/missing/soffice",
+      platform: "linux",
+      existsSync: (candidate) => candidate === "/usr/bin/libreoffice",
+    }),
+    "/usr/bin/libreoffice",
+  );
+
+  assert.equal(
+    getLibreOfficeExecutable({
+      envPath: "",
+      platform: "win32",
+      existsSync: (candidate) => candidate === "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+    }),
+    "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+  );
+});
+
+test("resolveGoogleCredentialsPath: tự fallback sang /etc/secrets trên Render Docker runtime", () => {
+  assert.equal(
+    resolveGoogleCredentialsPath("./google-service-account.json", (p) => p === "/etc/secrets/google-service-account.json"),
+    "/etc/secrets/google-service-account.json",
+  );
+
+  assert.equal(
+    resolveGoogleCredentialsPath("./google-service-account.json", (p) => p === "./google-service-account.json"),
+    "./google-service-account.json",
+  );
+
+  assert.equal(
+    resolveGoogleCredentialsPath("", (p) => p === "/etc/secrets/google-service-account.json"),
+    "/etc/secrets/google-service-account.json",
   );
 });

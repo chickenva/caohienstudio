@@ -502,23 +502,75 @@ const getTemplateForBooking = async (booking) => {
   return { buffer: await fsp.readFile(DEFAULT_TEMPLATE_PATH), type: "xlsx", name: "contract-template.xlsx", legacy: true };
 };
 
-const getLibreOfficeExecutable = () => {
-  if (process.env.LIBREOFFICE_PATH) return process.env.LIBREOFFICE_PATH;
-  if (process.platform === "win32") {
-    const candidates = ["C:\\Program Files\\LibreOffice\\program\\soffice.exe", "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe"];
-    return candidates.find((candidate) => fs.existsSync(candidate)) || "soffice.exe";
+const WINDOWS_LIBREOFFICE_CANDIDATES = [
+  "C:\\Program Files\\LibreOffice\\program\\soffice.exe",
+  "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe",
+];
+const LINUX_LIBREOFFICE_CANDIDATES = [
+  "/usr/bin/soffice",
+  "/usr/bin/libreoffice",
+  "/usr/lib/libreoffice/program/soffice",
+  "/usr/local/bin/soffice",
+];
+const MACOS_LIBREOFFICE_CANDIDATES = [
+  "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+  ...LINUX_LIBREOFFICE_CANDIDATES,
+];
+
+const getLibreOfficeExecutable = ({
+  envPath = process.env.LIBREOFFICE_PATH,
+  platform = process.platform,
+  existsSync = fs.existsSync,
+} = {}) => {
+  const configured = String(envPath || "").trim().replace(/^["']|["']$/g, "");
+  const platformCandidates = platform === "win32"
+    ? WINDOWS_LIBREOFFICE_CANDIDATES
+    : platform === "darwin"
+      ? MACOS_LIBREOFFICE_CANDIDATES
+      : LINUX_LIBREOFFICE_CANDIDATES;
+
+  if (configured) {
+    const isWindowsStylePath = /^[a-zA-Z]:[\\/]/.test(configured) || configured.toLowerCase().endsWith(".exe");
+    const hasPathSeparator = /[\\/]/.test(configured);
+
+    // Tránh lỗi ENOENT nếu biến LIBREOFFICE_PATH kiểu Windows (C:/.../soffice.exe) bị copy nhầm lên Linux/Render
+    if (platform !== "win32" && isWindowsStylePath) {
+      return platformCandidates.find((candidate) => existsSync(candidate)) || "soffice";
+    }
+    if (!hasPathSeparator || existsSync(configured)) {
+      return configured;
+    }
+    const fallback = platformCandidates.find((candidate) => existsSync(candidate));
+    if (fallback) return fallback;
+    return configured;
   }
-  return "soffice";
+
+  const detected = platformCandidates.find((candidate) => existsSync(candidate));
+  if (detected) return detected;
+  return platform === "win32" ? "soffice.exe" : "soffice";
 };
 
 const convertToPdf = async (documentPath, tempDir) => {
+  const executable = getLibreOfficeExecutable();
   try {
-    await execFileAsync(getLibreOfficeExecutable(), [
+    await execFileAsync(executable, [
       `-env:UserInstallation=${pathToFileURL(path.join(tempDir, "lo-profile")).href}`,
-      "--headless", "--convert-to", "pdf", "--outdir", tempDir, documentPath,
+      "--headless", "--norestore", "--convert-to", "pdf", "--outdir", tempDir, documentPath,
     ], { windowsHide: true, timeout: 60000, maxBuffer: 2 * 1024 * 1024 });
   } catch (error) {
-    if (error.code === "ENOENT") throw makeError("Không tìm thấy LibreOffice. Cài LibreOffice hoặc cấu hình LIBREOFFICE_PATH.", 503);
+    if (error.code === "ENOENT") {
+      const cwd = process.cwd();
+      console.error("LibreOffice executable not found:", {
+        executable,
+        configuredPath: process.env.LIBREOFFICE_PATH || null,
+        platform: process.platform,
+        cwd,
+        hint: cwd.startsWith("/opt/render/project/src")
+          ? "Render dang chay Native Node runtime (khong co LibreOffice). Hay chuyen Runtime sang Docker de dung Dockerfile."
+          : undefined,
+      });
+      throw makeError("Không tìm thấy LibreOffice. Cài LibreOffice hoặc cấu hình LIBREOFFICE_PATH.", 503);
+    }
     if (error.killed || error.code === "ETIMEDOUT") throw makeError("LibreOffice quá thời gian khi xuất PDF.", 503);
     throw makeError(`Không thể xuất template sang PDF: ${error.stderr || error.message}`, 503);
   }
@@ -598,4 +650,5 @@ module.exports = {
   resolveContractTemplateSelection,
   buildContractData,
   formatShootingSessionForContract,
+  getLibreOfficeExecutable,
 };

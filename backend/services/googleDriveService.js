@@ -5,6 +5,8 @@
  *
  * Cache: mỗi folder được cache 5 phút, tối đa 120 folder cùng lúc (LRU đơn giản).
  */
+const fs = require("fs");
+const path = require("path");
 const { google } = require("googleapis");
 
 const SCOPES                    = ["https://www.googleapis.com/auth/drive.readonly"];
@@ -16,6 +18,25 @@ const driveImageCache           = new Map();
 // AUTH & CLIENT
 // ==========================================
 
+const resolveGoogleCredentialsPath = (
+  configuredPath = process.env.GOOGLE_APPLICATION_CREDENTIALS,
+  existsSync = fs.existsSync,
+) => {
+  const raw = String(configuredPath || "").trim().replace(/^["']|["']$/g, "");
+  if (!raw) {
+    const defaultRenderSecret = "/etc/secrets/google-service-account.json";
+    return existsSync(defaultRenderSecret) ? defaultRenderSecret : undefined;
+  }
+  if (existsSync(raw)) return raw;
+
+  // Trên Render Docker runtime, Secret Files chỉ được mount tại /etc/secrets/<filename>
+  const fileName = path.posix.basename(raw.replace(/\\/g, "/"));
+  const renderSecretCandidate = path.posix.join("/etc/secrets", fileName);
+  if (fileName && existsSync(renderSecretCandidate)) return renderSecretCandidate;
+
+  return raw;
+};
+
 /**
  * Khởi tạo Google Drive API client dùng service account.
  * Credentials lấy từ biến môi trường GOOGLE_APPLICATION_CREDENTIALS.
@@ -23,7 +44,7 @@ const driveImageCache           = new Map();
  */
 const getDriveClient = () => {
   const auth = new google.auth.GoogleAuth({
-    keyFile: process.env.GOOGLE_APPLICATION_CREDENTIALS,
+    keyFile: resolveGoogleCredentialsPath(),
     scopes:  SCOPES,
   });
 
@@ -195,6 +216,7 @@ const mapDriveImageFile = (file) => {
 
 exports.extractDriveFileId     = extractDriveFileId;
 exports.normalizeDriveImageUrl = normalizeDriveImageUrl;
+exports.resolveGoogleCredentialsPath = resolveGoogleCredentialsPath;
 
 /**
  * Xóa cache ảnh của một folder Drive.
